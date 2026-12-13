@@ -1,0 +1,5 @@
+.env
+authelia
+preview
+.git
+__pycache__

@@ -1,0 +1,5 @@
+.env
+authelia/db.sqlite3
+authelia/notification.txt
+preview/
+__pycache__/

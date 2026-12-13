@@ -1,0 +1,15 @@
+services:
+  seo-board:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  authelia:
+    image: authelia/authelia:latest
+    restart: unless-stopped
+    volumes:
+      - ./authelia:/config
+    ports:
+      - "127.0.0.1:9091:9091"

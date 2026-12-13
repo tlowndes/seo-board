@@ -1,0 +1,8 @@
+# Replace the password hash with the output of the hash command in DEPLOY.md.
+# Replace the email with your own.
+users:
+  tom:
+    displayname: "Tom"
+    password: "REPLACE_WITH_ARGON2_HASH"
+    email: you@example.com
+    groups: []

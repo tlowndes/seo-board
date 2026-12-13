@@ -1,0 +1,29 @@
+theme: dark
+server:
+  address: 'tcp://0.0.0.0:9091/'
+log:
+  level: info
+identity_validation:
+  reset_password:
+    jwt_secret: REPLACE_WITH_LONG_RANDOM_HEX
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+access_control:
+  default_policy: deny
+  rules:
+    - domain: seo.tomlowndes.co.uk
+      policy: two_factor
+session:
+  secret: REPLACE_WITH_LONG_RANDOM_HEX
+  cookies:
+    - domain: tomlowndes.co.uk
+      authelia_url: https://auth.tomlowndes.co.uk
+      default_redirection_url: https://seo.tomlowndes.co.uk
+storage:
+  encryption_key: REPLACE_WITH_LONG_RANDOM_HEX
+  local:
+    path: /config/db.sqlite3
+notifier:
+  filesystem:
+    filename: /config/notification.txt
