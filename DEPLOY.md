@@ -5,6 +5,9 @@ Everything runs in Docker: Caddy (HTTPS), the board, and Authelia (login). Only 
 
 You need: an Oracle Cloud VM (Ubuntu 22.04 or 24.04), your domain, an Ahrefs API v3 key (free), and a password you choose.
 
+## Quick install (after steps 1 to 3 and the code is on the VM)
+From `~/seo-board`, run `bash install.sh`. It asks for your Ahrefs key, your email and a login password, sets up the secrets and starts everything. The steps below are the same work done by hand.
+
 ## 1. Create the VM
 1. Oracle Cloud Console, Compute, Instances, Create instance.
 2. Image: Ubuntu 24.04. Shape: any Always Free option.
