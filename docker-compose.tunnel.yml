@@ -1,0 +1,17 @@
+# Use with: docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --build
+# Adds a Cloudflare Tunnel, so the site is reached through Cloudflare without opening ports 80 and 443.
+services:
+  caddy:
+    volumes:
+      - ./Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - caddy

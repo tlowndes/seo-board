@@ -1,0 +1,17 @@
+# Used behind a Cloudflare Tunnel. Cloudflare handles HTTPS, so Caddy serves plain HTTP on port 80.
+http://seo.tomlowndes.co.uk {
+	handle /s/* {
+		reverse_proxy seo-board:8080
+	}
+	handle {
+		forward_auth authelia:9091 {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+		}
+		reverse_proxy seo-board:8080
+	}
+}
+
+http://auth.tomlowndes.co.uk {
+	reverse_proxy authelia:9091
+}

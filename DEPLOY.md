@@ -76,6 +76,15 @@ Caddy gets the HTTPS certificates automatically on first visit.
 3. Scan the QR code with an authenticator app, then enter the 6-digit code.
 4. Type a domain and press Check to see live Domain Rating.
 
+## Option: test through a Cloudflare Tunnel (no open ports)
+Use this to try the site through Cloudflare first. Your domain's DNS must be managed by Cloudflare.
+1. Cloudflare dashboard, Zero Trust, Networks, Tunnels, Create a tunnel (Cloudflared). Copy the token.
+2. Delete the `seo` and `auth` A records at your registrar if you've added them. Cloudflare creates them for you.
+3. In the tunnel's Public hostnames, add two: `seo.tomlowndes.co.uk` and `auth.tomlowndes.co.uk`. Both: service type HTTP, URL `caddy:80`.
+4. On the VM, add the token to `.env`: `CLOUDFLARE_TUNNEL_TOKEN=paste_here`
+5. Start with both files: `docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --build`
+6. Open `https://seo.tomlowndes.co.uk`. The Oracle ports 80 and 443 can stay closed.
+
 ## Updating
 ```
 cd ~/seo-board
