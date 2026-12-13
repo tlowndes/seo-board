@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -18,6 +19,7 @@ from urllib.parse import urlparse, parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(HERE, "public")
+SHARES = os.environ.get("SHARES_DIR", os.path.join(HERE, "shares"))
 API_KEY = os.environ.get("AHREFS_API_KEY", "").strip()
 AHREFS_URL = "https://api.ahrefs.com/v3/public/domain-rating-free"
 PORT = int(os.environ.get("SEO_BOARD_PORT", "8080"))
@@ -76,8 +78,44 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def serve_share(self, token):
+        """Serve a shared report if the token exists, is not expired and is not revoked."""
+        def gone():
+            body = b"This link has expired or been revoked."
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", token):
+            return gone()
+        try:
+            with open(os.path.join(SHARES, "shares.json"), encoding="utf-8") as f:
+                entry = json.load(f).get(token)
+        except (OSError, ValueError):
+            entry = None
+        if not entry:
+            return gone()
+        expires = datetime.fromisoformat(entry["expires"])
+        if datetime.now(timezone.utc) >= expires:
+            return gone()
+        try:
+            with open(os.path.join(SHARES, entry["file"]), "rb") as f:
+                raw = f.read()
+        except OSError:
+            return gone()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path.startswith("/s/"):
+            return self.serve_share(url.path[3:])
         if url.path != "/api/dr":
             return super().do_GET()
         if not API_KEY:

@@ -1,10 +1,18 @@
 # Domain: tomlowndes.co.uk. Both A records (seo and auth) must point at the VM's public IP.
 seo.tomlowndes.co.uk {
-	forward_auth 127.0.0.1:9091 {
-		uri /api/authz/forward-auth
-		copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+	# Client share links: random, expiring, no login
+	handle /s/* {
+		reverse_proxy 127.0.0.1:8080
 	}
-	reverse_proxy 127.0.0.1:8080
+
+	# Everything else needs the Authelia login with 2FA
+	handle {
+		forward_auth 127.0.0.1:9091 {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
 }
 
 auth.tomlowndes.co.uk {

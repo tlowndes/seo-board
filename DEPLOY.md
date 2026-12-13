@@ -85,7 +85,21 @@ Caddy gets the HTTPS certificates automatically on first visit.
 ## Using the board
 - **Print or save as PDF:** the "Print or save as PDF" button.
 - **Save snapshot:** the "Save snapshot (HTML)" button downloads a standalone copy with the current numbers. You can send it to a client, and they can open it in any browser without logging in.
-- **Live access for someone else:** add them as a second user in `authelia/users_database.yml`.
+
+## Client share links (no login, expiring)
+Use these to send a client a report without giving them access to the board.
+1. Click "Save snapshot (HTML)" and note where the file is saved.
+2. On the VM, from `~/seo-board`:
+```
+python3 share.py create ~/Downloads/seo-board-2026-12-13.html --days 7 --label "Client name"
+```
+It prints a link like `https://seo.tomlowndes.co.uk/s/...`. Send that link.
+3. Manage links:
+```
+python3 share.py list          # active and expired links
+python3 share.py revoke TOKEN  # cut off a link now
+```
+Links are random and expire after the days you set. Only the snapshot is shared, not the live board or the login page. Upload the snapshot with `scp` from your computer first.
 
 ## Updating later
 ```
