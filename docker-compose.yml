@@ -1,17 +1,32 @@
 services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - seo-board
+      - authelia
+
   seo-board:
     build: .
     restart: unless-stopped
     env_file: .env
     volumes:
       - ./shares:/app/shares
-    ports:
-      - "127.0.0.1:8080:8080"
 
   authelia:
     image: authelia/authelia:latest
     restart: unless-stopped
     volumes:
       - ./authelia:/config
-    ports:
-      - "127.0.0.1:9091:9091"
+
+volumes:
+  caddy_data:
+  caddy_config:
