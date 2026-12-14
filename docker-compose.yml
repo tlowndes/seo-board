@@ -17,9 +17,9 @@ services:
   seo-board:
     build: .
     restart: unless-stopped
-    env_file: .env
     volumes:
       - ./shares:/app/shares
+      - seo_data:/app/data
 
   authelia:
     image: authelia/authelia:latest
@@ -30,3 +30,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  seo_data:

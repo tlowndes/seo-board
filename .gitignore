@@ -4,3 +4,4 @@ authelia/notification.txt
 preview/
 __pycache__/
 shares/
+data/

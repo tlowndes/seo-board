@@ -6,7 +6,7 @@ Everything runs in Docker: Caddy (HTTPS), the board, and Authelia (login). Only 
 You need: an Oracle Cloud VM (Ubuntu 22.04 or 24.04), your domain, an Ahrefs API v3 key (free), and a password you choose.
 
 ## Quick install (after steps 1 to 3 and the code is on the VM)
-From `~/seo-board`, run `bash install.sh`. It asks for your Ahrefs key, your email and a login password, sets up the secrets and starts everything. The steps below are the same work done by hand.
+From `~/seo-board`, run `bash install.sh`. It asks for your email and a login password, sets up the secrets and starts everything. Add your Ahrefs key afterwards on the Settings page. The steps below are the same work done by hand.
 
 ## 1. Create the VM
 1. Oracle Cloud Console, Compute, Instances, Create instance.
@@ -41,11 +41,11 @@ gh repo clone tlowndes/seo-board ~/seo-board
 cd ~/seo-board
 ```
 
-## 6. Add your Ahrefs key
+## 6. Prepare the settings file
 ```
 cp .env.example .env
-nano .env                # paste your key after AHREFS_API_KEY=
 ```
+You don't add the Ahrefs key here. You add it on the board's Settings page after you log in (step 9).
 
 ## 7. Set up login with 2FA (Authelia)
 1. Password hash (type your password when asked):
@@ -74,7 +74,8 @@ Caddy gets the HTTPS certificates automatically on first visit.
 1. Open `https://seo.tomlowndes.co.uk` and log in as `tom`.
 2. Authelia asks you to register 2FA. The code is written to a file: `cat ~/seo-board/authelia/notification.txt`. Enter the code it shows.
 3. Scan the QR code with an authenticator app, then enter the 6-digit code.
-4. Type a domain and press Check to see live Domain Rating.
+4. Click Settings at the top of the board, paste your Ahrefs key and press Save. The key is stored on the VM. The page only shows its last four characters.
+5. Type a domain and press Check to see live Domain Rating.
 
 ## Option: test through a Cloudflare Tunnel (no open ports)
 Use this to try the site through Cloudflare first. Your domain's DNS must be managed by Cloudflare.
@@ -113,7 +114,7 @@ Share links are random and expire after the days you set. They show only the sna
 ## Troubleshooting
 - **Page does not load:** check ports 80 and 443 are open (Oracle and the VM firewall), and `docker compose ps`.
 - **Login page does not load:** check the `auth` A record and `docker compose logs -f caddy`.
-- **"AHREFS_API_KEY is not set":** check `.env`, then `docker compose up -d`.
+- **"No Ahrefs key saved yet":** open Settings on the board and paste your key.
 - **Logs:** `docker compose logs -f seo-board`, `docker compose logs -f authelia`, `docker compose logs -f caddy`.
 
 ## Notes

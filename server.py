@@ -1,32 +1,64 @@
-"""SEO board server. Standard library only, no installs needed.
+"""SEO board server. Standard library only.
 
-Serves ./public and one API route:
-  GET /api/dr?domains=example.co.uk,rival.com
-  -> Ahrefs Domain Rating for up to 5 domains (server-side key, cached 6 hours)
+Routes:
+  GET  /api/dr?domains=a.com,b.com   Domain Rating for up to 5 domains (cached 6 hours)
+  GET  /api/settings                 is an Ahrefs key saved, and its last 4 characters
+  POST /api/settings                 save the Ahrefs key (JSON: {"ahrefs_key": "..."})
+  GET  /s/<token>                    a client share link (random, expiring, no login)
 
-Set AHREFS_API_KEY in the environment (see DEPLOY.md). Binds to 127.0.0.1 only;
-Caddy handles HTTPS and the password in front of it.
+The Ahrefs key lives in DATA/settings.json (mode 600). It is never sent back in full.
+Caddy and Authelia put a login in front of everything except /s/.
 """
 import json
 import os
 import re
 import time
-from datetime import datetime, timezone
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(HERE, "public")
 SHARES = os.environ.get("SHARES_DIR", os.path.join(HERE, "shares"))
-API_KEY = os.environ.get("AHREFS_API_KEY", "").strip()
+DATA = os.environ.get("SEO_BOARD_DATA", os.path.join(HERE, "data"))
+SETTINGS = os.path.join(DATA, "settings.json")
 AHREFS_URL = "https://api.ahrefs.com/v3/public/domain-rating-free"
+HOST = os.environ.get("SEO_BOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SEO_BOARD_PORT", "8080"))
 TTL = 6 * 60 * 60
 
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+KEY_RE = re.compile(r"^[A-Za-z0-9._\-]{16,200}$")
 cache = {}  # domain -> (timestamp, domain_rating or None)
+
+
+def load_settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def ahrefs_key():
+    return (load_settings().get("ahrefs_key") or os.environ.get("AHREFS_API_KEY", "")).strip()
+
+
+def save_ahrefs_key(key):
+    os.makedirs(DATA, exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"ahrefs_key": key}, f)
+    os.replace(tmp, SETTINGS)
+    cache.clear()
+
+
+def settings_status():
+    key = ahrefs_key()
+    return {"ahrefs_key_set": bool(key), "ahrefs_key_hint": key[-4:] if key else None}
 
 
 def fetch_dr(domains):
@@ -36,7 +68,7 @@ def fetch_dr(domains):
         data=body,
         method="POST",
         headers={
-            "Authorization": "Bearer " + API_KEY,
+            "Authorization": "Bearer " + ahrefs_key(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
@@ -67,7 +99,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=PUBLIC, **kw)
 
     def log_message(self, fmt, *args):
-        pass  # keep the journal quiet; Caddy logs requests
+        pass  # Caddy logs requests
 
     def send_json(self, code, obj):
         raw = json.dumps(obj).encode()
@@ -96,8 +128,7 @@ class Handler(SimpleHTTPRequestHandler):
             entry = None
         if not entry:
             return gone()
-        expires = datetime.fromisoformat(entry["expires"])
-        if datetime.now(timezone.utc) >= expires:
+        if datetime.now(timezone.utc) >= datetime.fromisoformat(entry["expires"]):
             return gone()
         try:
             with open(os.path.join(SHARES, entry["file"]), "rb") as f:
@@ -116,10 +147,12 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path.startswith("/s/"):
             return self.serve_share(url.path[3:])
+        if url.path == "/api/settings":
+            return self.send_json(200, settings_status())
         if url.path != "/api/dr":
             return super().do_GET()
-        if not API_KEY:
-            return self.send_json(503, {"error": {"message": "AHREFS_API_KEY is not set on the server."}})
+        if not ahrefs_key():
+            return self.send_json(503, {"error": {"message": "No Ahrefs key saved yet. Add one on the Settings page."}})
         raw = parse_qs(url.query).get("domains", [""])[0]
         domains = []
         for d in re.split(r"[,\s]+", raw.lower()):
@@ -131,13 +164,29 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             return self.send_json(200, domain_ratings(domains))
         except urllib.error.HTTPError as e:
-            msg = "Ahrefs refused the request (HTTP %d). Check the API key and plan." % e.code
+            msg = "Ahrefs refused the request (HTTP %d). Check the key and plan on the Settings page." % e.code
             return self.send_json(502, {"error": {"message": msg}})
         except Exception:
             return self.send_json(502, {"error": {"message": "Couldn't reach Ahrefs. Try again shortly."}})
 
+    def do_POST(self):
+        if urlparse(self.path).path != "/api/settings":
+            return self.send_json(404, {"error": {"message": "Not found."}})
+        if "application/json" not in self.headers.get("Content-Type", ""):
+            return self.send_json(415, {"error": {"message": "Send the key as JSON."}})
+        try:
+            length = min(int(self.headers.get("Content-Length", "0")), 4096)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, TypeError):
+            return self.send_json(400, {"error": {"message": "Could not read the request."}})
+        key = str(body.get("ahrefs_key", "")).strip() if isinstance(body, dict) else ""
+        if not KEY_RE.match(key):
+            return self.send_json(400, {"error": {"message": "That doesn't look like an Ahrefs key."}})
+        save_ahrefs_key(key)
+        return self.send_json(200, settings_status())
+
 
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer((os.environ.get("SEO_BOARD_HOST", "127.0.0.1"), PORT), Handler)
-    print(f"SEO board on http://127.0.0.1:{PORT}")
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"SEO board on http://{HOST}:{PORT}")
     srv.serve_forever()

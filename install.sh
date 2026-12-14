@@ -2,6 +2,7 @@
 # One-shot installer for the SEO board on an Ubuntu VM.
 # Run from inside the seo-board folder:  bash install.sh
 # Safe to re-run: it skips steps that are already done.
+# The Ahrefs key is NOT asked for here. Add it on the board's Settings page after login.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -17,15 +18,9 @@ fi
 DOCKER="docker"
 if ! docker info >/dev/null 2>&1; then DOCKER="sudo docker"; fi
 
-say "Ahrefs key"
+say "Settings file"
 if [ ! -f .env ]; then
   cp .env.example .env
-fi
-if grep -q 'PASTE_YOUR_KEY_HERE' .env; then
-  read -r -s -p "Paste your Ahrefs API v3 key (input hidden): " KEY; echo
-  [ -n "$KEY" ] || { echo "No key entered. Re-run the script."; exit 1; }
-  sed -i "s|PASTE_YOUR_KEY_HERE|$KEY|" .env
-  unset KEY
 fi
 chmod 600 .env
 
@@ -62,9 +57,10 @@ if command -v iptables >/dev/null 2>&1; then
 fi
 
 say "Done"
-echo "1. Check DNS: seo and auth .tomlowndes.co.uk must point at this VM's IP."
+echo "1. Check DNS: seo and auth .tomlowndes.co.uk must point at this VM's IP (or use the Cloudflare Tunnel option)."
 echo "2. Open https://seo.tomlowndes.co.uk and log in as tom."
 echo "3. Get the 2FA code: cat authelia/notification.txt"
+echo "4. Click Settings at the top of the board and paste your Ahrefs key."
 if [ "${NEED_RELOGIN:-0}" = 1 ]; then
   echo "Note: you were just added to the docker group. Log out and back in before using docker without sudo."
 fi

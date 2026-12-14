@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>SEO board settings</title>
+<style>
+body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#1d1d1b;background:#faf9f5}
+@media (prefers-color-scheme:dark){body{background:#262624;color:#f0eee6}input{background:#30302e;color:#f0eee6;border-color:#555}button{background:#f0eee6;color:#262624}}
+h1{font-weight:500;font-size:26px}
+h2{font-size:16px;font-weight:600;margin:28px 0 6px}
+input{width:100%;font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}
+button{font:inherit;padding:8px 16px;border:0;border-radius:6px;background:#1d1d1b;color:#faf9f5;cursor:pointer;margin-top:10px}
+.muted{color:#777;font-size:13px}
+.ok{color:#2f7d4f}.bad{color:#b3412e}
+a{color:inherit}
+</style>
+</head>
+<body>
+<h1>Settings</h1>
+<p><a href="./">Back to the board</a></p>
+
+<h2>Ahrefs API key</h2>
+<p id="status" class="muted">Checking…</p>
+<form id="form">
+  <label for="key">New key</label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false" required>
+  <button type="submit">Save key</button>
+</form>
+<p id="msg" class="muted" role="status"></p>
+<p class="muted">The key is stored on the server only. It is never shown in full or sent back to your browser. The page shows the last four characters so you can check which key is saved.</p>
+
+<script>
+const status = document.getElementById('status');
+const msg = document.getElementById('msg');
+const keyInput = document.getElementById('key');
+
+function describe(j) {
+  return j.ahrefs_key_set ? 'Key saved (ends ' + j.ahrefs_key_hint + ').' : 'No key saved yet.';
+}
+
+async function refresh() {
+  const r = await fetch('api/settings', {cache: 'no-store'});
+  status.textContent = describe(await r.json());
+}
+
+document.getElementById('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  msg.className = 'muted';
+  msg.textContent = 'Saving…';
+  const r = await fetch('api/settings', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ahrefs_key: keyInput.value}),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    msg.className = 'bad';
+    msg.textContent = (j.error && j.error.message) || 'Could not save.';
+    return;
+  }
+  keyInput.value = '';
+  msg.className = 'ok';
+  msg.textContent = 'Saved.';
+  status.textContent = describe(j);
+});
+
+refresh();
+</script>
+</body>
+</html>
