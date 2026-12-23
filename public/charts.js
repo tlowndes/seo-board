@@ -19,6 +19,39 @@
     const m = Math.max(floor || 0, ...nums(values), 0);
     return m > 0 ? m : 1;
   }
+  function niceMax(value) {
+    const n = Math.max(1, Number(value) || 1);
+    const exp = 10 ** Math.floor(Math.log10(n));
+    const f = n / exp;
+    const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+    return nice * exp;
+  }
+  function fmtTick(n) {
+    const v = Number(n) || 0;
+    if (Math.abs(v) >= 1000) return v.toLocaleString("en-GB", { maximumFractionDigits: 0 });
+    if (Number.isInteger(v)) return String(v);
+    return v.toLocaleString("en-GB", { maximumFractionDigits: 1 });
+  }
+  function fmtDay(iso) {
+    const text = String(iso || "").slice(0, 10);
+    const d = new Date(text + "T00:00:00Z");
+    if (Number.isNaN(d.getTime())) return text;
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  }
+  function legendRow(items) {
+    const list = document.createElement("ul");
+    list.className = "chart-legend";
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      const sw = document.createElement("span");
+      sw.className = "legend-line" + (item.kind ? " " + item.kind : "");
+      const label = document.createElement("span");
+      label.textContent = item.label;
+      li.append(sw, label);
+      list.append(li);
+    });
+    return list;
+  }
   function tipHost(el) {
     el.style.position = "relative";
     let tip = el.querySelector(".tip");
@@ -77,27 +110,41 @@
   };
 
   Charts.lineChart = (el, series, o) => {
+    el._line = { series, o };
     el.replaceChildren();
     const rows = (series && series.current) || [];
     if (!rows.length) {
       empty(el, o.empty || "No daily rows for this period.");
       return;
     }
-    const w = Math.max(260, el.clientWidth || el.parentElement?.clientWidth || 640), h = 220;
-    const ml = 44, mr = o.rightKey ? 44 : 14, mt = 12, mb = 28;
+    const measured = el.clientWidth || el.parentElement?.clientWidth || 0;
+    const w = Math.max(280, measured || 640), h = 248;
+    const ml = 52, mr = o.rightKey ? 52 : 16, mt = 14, mb = 38;
     const leftVals = rows.map((r) => r[o.leftKey]);
     const rightVals = o.rightKey ? rows.map((r) => r[o.rightKey]) : [];
     const prev = (series.previous || []);
-    const leftMax = maxOf(leftVals.concat(prev.map((r) => r[o.leftKey])), 1);
-    const rightMax = o.rightKey ? maxOf(rightVals.concat(prev.map((r) => r[o.rightKey])), 1) : 1;
+    const leftMax = niceMax(maxOf(leftVals.concat(prev.map((r) => r[o.leftKey])), 1));
+    const rightMax = o.rightKey ? niceMax(maxOf(rightVals.concat(prev.map((r) => r[o.rightKey])), 1)) : 1;
     const x = (i, n) => ml + (n <= 1 ? (w - ml - mr) / 2 : (i * (w - ml - mr)) / (n - 1));
     const yL = (v) => mt + (1 - (Number(v) || 0) / leftMax) * (h - mt - mb);
     const yR = (v) => mt + (1 - (Number(v) || 0) / rightMax) * (h - mt - mb);
+    const legendItems = [{ kind: "clicks", label: o.leftLabel || "Clicks" }];
+    if (o.rightKey) legendItems.push({ kind: "secondary", label: o.rightLabel || "Series" });
+    if (prev.length) legendItems.push({ kind: "previous", label: "Previous period" });
+    el.append(legendRow(legendItems));
     const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": o.label});
-    for (let t = 0; t <= 4; t++) {
-      const y = mt + ((h - mt - mb) * t) / 4;
+    [0, 0.5, 1].forEach((frac) => {
+      const y = mt + (1 - frac) * (h - mt - mb);
       root.append(svg("line", {x1: ml, x2: w - mr, y1: y, y2: y, stroke: css("--grid") || "#ece9e1"}));
-    }
+      const left = svg("text", {x: ml - 8, y: y + 4, "text-anchor": "end"});
+      left.textContent = fmtTick(leftMax * frac);
+      root.append(left);
+      if (o.rightKey) {
+        const right = svg("text", {x: w - mr + 8, y: y + 4, "text-anchor": "start"});
+        right.textContent = fmtTick(rightMax * frac);
+        root.append(right);
+      }
+    });
     const pathFor = (list, key, yFn) => list.map((r, i) => (i ? "L" : "M") + x(i, list.length).toFixed(1) + " " + yFn(r[key]).toFixed(1)).join(" ");
     if (prev.length) {
       root.append(svg("path", {
@@ -116,18 +163,25 @@
     if (o.rightKey) {
       root.append(svg("path", {d: pathFor(rows, o.rightKey, yR), fill: "none", stroke: css("--fg") || "#1d1d1b", "stroke-width": 1.8}));
     }
+    const tickIdx = rows.length === 1 ? [0] : rows.length === 2 ? [0, rows.length - 1] : [0, Math.floor((rows.length - 1) / 2), rows.length - 1];
+    tickIdx.forEach((i, n) => {
+      const anchor = n === 0 ? "start" : n === tickIdx.length - 1 ? "end" : "middle";
+      const label = svg("text", {x: x(i, rows.length), y: h - 12, "text-anchor": anchor});
+      label.textContent = fmtDay(rows[i].date);
+      root.append(label);
+    });
     const tip = tipHost(el);
     const hit = svg("rect", {x: ml, y: mt, width: w - ml - mr, height: h - mt - mb, fill: "transparent"});
     hit.addEventListener("mousemove", (e) => {
       const box = root.getBoundingClientRect();
-      const px = e.clientX - box.left;
+      const px = ((e.clientX - box.left) / box.width) * w;
       let idx = 0, best = Infinity;
       rows.forEach((_, i) => {
         const d = Math.abs(x(i, rows.length) - px);
         if (d < best) { best = d; idx = i; }
       });
       const row = rows[idx];
-      const lines = [row.date || "", o.leftLabel + ": " + (row[o.leftKey] ?? "—")];
+      const lines = [fmtDay(row.date) || row.date || "", o.leftLabel + ": " + (row[o.leftKey] ?? "—")];
       if (o.rightKey) lines.push(o.rightLabel + ": " + (row[o.rightKey] ?? "—"));
       if (prev[idx]) lines.push("Previous " + o.leftLabel.toLowerCase() + ": " + (prev[idx][o.leftKey] ?? "—"));
       tip.show(e, lines);
@@ -138,6 +192,12 @@
     const bits = [o.label, rows.length + " days"];
     if (prev.length) bits.push("dashed line is the previous equal period");
     summary(el, bits.join(". ") + ".");
+  };
+
+  Charts.redrawLines = (root) => {
+    (root || document).querySelectorAll(".chart").forEach((el) => {
+      if (el._line) Charts.lineChart(el, el._line.series, el._line.o);
+    });
   };
 
   Charts.vBars = (el, rows, o) => {

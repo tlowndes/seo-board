@@ -665,6 +665,7 @@ function render() {
   }
   fillAddList();
   updateTake();
+  requestAnimationFrame(() => Charts.redrawLines(grid));
 }
 
 function updateTake() {
