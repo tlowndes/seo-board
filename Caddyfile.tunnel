@@ -1,4 +1,5 @@
 # Used behind a Cloudflare Tunnel. Cloudflare handles HTTPS, so Caddy serves plain HTTP on port 80.
+# Trust private_ranges and pass X-Forwarded-Proto: https to Authelia forward_auth and to the app.
 {
 	servers {
 		trusted_proxies static private_ranges
@@ -14,6 +15,7 @@ http://seo.tomlowndes.co.uk {
 	handle {
 		forward_auth authelia:9091 {
 			uri /api/authz/forward-auth
+			header_up X-Forwarded-Proto https
 			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
 		}
 		reverse_proxy seo-board:8080 {
