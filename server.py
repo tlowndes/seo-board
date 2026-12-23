@@ -15,6 +15,9 @@ Routes:
   GET  /api/gsc?range=28d            cached Search Console dashboard
   GET  /api/clarity?days=3           cached Clarity insights
   POST /api/clarity/refresh          manual Clarity refresh, quota permitting
+  GET  /api/reports                  monthly PDF packs and earlier reports
+  GET  /api/reports/<filename>       stream one PDF (inline, or download with ?download=1)
+  POST /api/reports/generate         ask n8n to generate a fresh PDF pack
   GET  /s/<token>                    a client share link (random, expiring, no login)
 
 Secrets live in DATA/settings.json (mode 600). They are never sent back in full.
@@ -28,7 +31,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import clarity_api
 import google_api
@@ -212,6 +215,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.live_google("gsc", qs)
         if path == "/api/clarity":
             return self.live_clarity(qs, force=False)
+        if path == "/api/reports":
+            return self.send_json(200, store.reports_payload())
+        if path.startswith("/api/reports/"):
+            return self.serve_report(path[len("/api/reports/"):], qs)
         if path != "/api/dr":
             return super().do_GET()
         if not store.ahrefs_key():
@@ -318,6 +325,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             days = body.get("days", 3)
             return self.live_clarity({"days": [str(days)]}, force=True)
+        if path == "/api/reports/generate":
+            return self.generate_reports()
         return self.send_json(404, {"error": {"message": "Not found."}})
 
     def save_settings(self):
@@ -366,6 +375,66 @@ class Handler(SimpleHTTPRequestHandler):
         if updates:
             store.save_settings(updates)
         return self.send_json(200, store.public_settings(redirect_uri(self)))
+
+    def serve_report(self, raw_name, qs):
+        name = unquote(raw_name or "")
+        try:
+            path = store.resolve_report_file(name)
+        except ValueError:
+            return self.send_json(400, {"error": "That report name is not valid."})
+        if not path:
+            return self.send_json(404, {"error": "That report was not found."})
+        try:
+            size = os.path.getsize(path)
+            handle = open(path, "rb")
+        except OSError:
+            return self.send_json(404, {"error": "That report was not found."})
+        download = (qs.get("download") or [""])[0] in ("1", "true", "yes")
+        disposition = "attachment" if download else "inline"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Disposition", '%s; filename="%s"' % (disposition, name))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        try:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        finally:
+            handle.close()
+
+    def generate_reports(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length > 0:
+            self.rfile.read(min(length, 16384))
+        url = (os.environ.get("N8N_PDF_WEBHOOK_URL") or "").strip()
+        if not url:
+            return self.send_json(503, {"error": "PDF generation is not configured yet."})
+        secret = (os.environ.get("N8N_PDF_WEBHOOK_SECRET") or "").strip()
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if secret:
+            headers["X-SEO-Board-Token"] = secret
+        req = urllib.request.Request(url, data=b"{}", method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                code = getattr(resp, "status", None) or resp.getcode()
+                if not (200 <= int(code) < 300):
+                    return self.send_json(502, {"error": "The PDF service did not accept the request. Try again shortly."})
+        except urllib.error.HTTPError:
+            return self.send_json(502, {"error": "The PDF service did not accept the request. Try again shortly."})
+        except Exception:
+            return self.send_json(502, {"error": "Could not reach the PDF service. Try again shortly."})
+        return self.send_json(202, {"ok": True, "message": "PDF run started. Checking for new reports…"})
 
     def do_PUT(self):
         path = urlparse(self.path).path

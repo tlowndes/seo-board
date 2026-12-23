@@ -7,7 +7,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 # Import after tests set env in setUp via reload pattern.
@@ -244,7 +244,7 @@ class ShareAndHttpTest(unittest.TestCase):
         self.assertNotIn("clarity-token-9876", body.decode())
         store.clear_keys("clarity_token")
         self.assertTrue(data["google_redirect_uri"].endswith("/api/google/callback"))
-        for path in ("/", "/index.html", "/traffic.html", "/search.html", "/clarity.html", "/settings.html", "/tools.html"):
+        for path in ("/", "/index.html", "/traffic.html", "/search.html", "/reports.html", "/clarity.html", "/settings.html", "/tools.html"):
             status, headers, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn(b"noindex,nofollow", body)
@@ -515,6 +515,312 @@ class DashboardHttpTest(unittest.TestCase):
         self.assertIn(b"dashboard.js", page)
         self.assertIn(b"charts.js", page)
         self.assertIn(b"Customise", page)
+
+
+PDF_BYTES = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+
+
+def write_pdf(folder, name, mtime=None):
+    path = os.path.join(folder, name)
+    with open(path, "wb") as f:
+        f.write(PDF_BYTES)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+class ReportsStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.reports = os.path.join(self.tmp.name, "reports")
+        os.makedirs(self.reports)
+        os.environ["REPORTS_DIR"] = self.reports
+        os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
+        os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lists_pdfs_groups_packs_and_ignores_other_files(self):
+        write_pdf(self.reports, "monthly-report-2026-11-01-seo.pdf", 1_700_000_000)
+        write_pdf(self.reports, "monthly-report-2026-12-20-google-business-profile.pdf", 1_710_000_100)
+        write_pdf(self.reports, "monthly-report-2026-12-20-seo.pdf", 1_710_000_200)
+        write_pdf(self.reports, "monthly-report-2026-12-20-combined.pdf", 1_710_000_050)
+        write_pdf(self.reports, "monthly-report-2026-12-20-social-media.pdf", 1_710_000_150)
+        write_pdf(self.reports, "seo-report-2026-12-20.pdf", 1_709_000_000)
+        write_pdf(self.reports, "seo-report-2026-12-20-with-ahrefs.pdf", 1_709_500_000)
+        write_pdf(self.reports, ".hidden.pdf")
+        with open(os.path.join(self.reports, "notes.csv"), "w", encoding="utf-8") as f:
+            f.write("query,clicks\n")
+        os.makedirs(os.path.join(self.reports, "nested"))
+        write_pdf(os.path.join(self.reports, "nested"), "monthly-report-2026-12-21-seo.pdf")
+
+        reports = store.list_reports()
+        names = [row["name"] for row in reports]
+        self.assertEqual(names, [
+            "monthly-report-2026-12-20-combined.pdf",
+            "monthly-report-2026-12-20-seo.pdf",
+            "monthly-report-2026-12-20-social-media.pdf",
+            "monthly-report-2026-12-20-google-business-profile.pdf",
+            "seo-report-2026-12-20-with-ahrefs.pdf",
+            "seo-report-2026-12-20.pdf",
+            "monthly-report-2026-11-01-seo.pdf",
+        ])
+        combined = reports[0]
+        self.assertEqual(combined["label"], "Combined report")
+        self.assertEqual(combined["kind"], "combined")
+        self.assertEqual(combined["group_date"], "2026-12-20")
+        self.assertTrue(combined["is_monthly_pack"])
+        self.assertEqual(combined["size_bytes"], len(PDF_BYTES))
+        self.assertTrue(combined["modified_at"].endswith("Z"))
+        earlier = [row for row in reports if not row["is_monthly_pack"]]
+        self.assertEqual([row["name"] for row in earlier], [
+            "seo-report-2026-12-20-with-ahrefs.pdf",
+            "seo-report-2026-12-20.pdf",
+        ])
+        self.assertNotIn("notes.csv", names)
+        self.assertNotIn(".hidden.pdf", names)
+
+        payload = store.reports_payload()
+        self.assertEqual([pack["date"] for pack in payload["packs"]], ["2026-12-20", "2026-11-01"])
+        self.assertEqual(
+            [row["label"] for row in payload["packs"][0]["reports"]],
+            ["Combined report", "SEO", "Social media", "Google Business Profile"],
+        )
+        self.assertEqual(len(payload["other_reports"]), 2)
+        self.assertFalse(payload["generate_configured"])
+
+    def test_missing_reports_dir_returns_empty(self):
+        missing = os.path.join(self.tmp.name, "does-not-exist")
+        os.environ["REPORTS_DIR"] = missing
+        self.assertEqual(store.list_reports(), [])
+        payload = store.reports_payload()
+        self.assertEqual(payload["reports"], [])
+        self.assertEqual(payload["packs"], [])
+        self.assertEqual(payload["other_reports"], [])
+
+    def test_rejects_path_traversal_symlinks_and_non_pdfs(self):
+        write_pdf(self.reports, "monthly-report-2026-12-20-seo.pdf")
+        outside = os.path.join(self.tmp.name, "outside.pdf")
+        with open(outside, "wb") as f:
+            f.write(PDF_BYTES)
+        os.symlink(outside, os.path.join(self.reports, "escape.pdf"))
+        os.symlink(os.path.join(self.reports, "monthly-report-2026-12-20-seo.pdf"), os.path.join(self.reports, "alias.pdf"))
+
+        names = [row["name"] for row in store.list_reports()]
+        self.assertIn("monthly-report-2026-12-20-seo.pdf", names)
+        self.assertIn("alias.pdf", names)
+        self.assertNotIn("escape.pdf", names)
+
+        self.assertEqual(
+            store.resolve_report_file("monthly-report-2026-12-20-seo.pdf"),
+            os.path.realpath(os.path.join(self.reports, "monthly-report-2026-12-20-seo.pdf")),
+        )
+        self.assertIsNone(store.resolve_report_file("missing.pdf"))
+        self.assertIsNone(store.resolve_report_file("escape.pdf"))
+        for bad in (
+            "../outside.pdf",
+            "..\\outside.pdf",
+            "nested/file.pdf",
+            "notes.csv",
+            "monthly-report-2026-12-20-seo.pdf.exe",
+            ".hidden.pdf",
+            "foo.pdf\x00.txt",
+            "",
+            "a" * 20,
+        ):
+            with self.assertRaises(ValueError):
+                store.resolve_report_file(bad)
+
+
+class _N8nStub:
+    def __init__(self, status=200, delay=0):
+        self.status = status
+        self.delay = delay
+        self.calls = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length)
+                parent.calls.append({
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": body,
+                })
+                if parent.delay:
+                    time.sleep(parent.delay)
+                self.send_response(parent.status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d/webhook/seo-board-pdf" % self.port
+
+    def close(self):
+        self.httpd.shutdown()
+
+
+class ReportsHttpTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.data = os.path.join(cls.tmp.name, "data")
+        cls.shares = os.path.join(cls.tmp.name, "shares")
+        cls.reports = os.path.join(cls.tmp.name, "reports")
+        os.makedirs(cls.data)
+        os.makedirs(cls.shares)
+        os.makedirs(cls.reports)
+        os.environ["SEO_BOARD_DATA"] = cls.data
+        os.environ["SHARES_DIR"] = cls.shares
+        os.environ["REPORTS_DIR"] = cls.reports
+        os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
+        os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
+        write_pdf(cls.reports, "monthly-report-2026-12-20-combined.pdf")
+        write_pdf(cls.reports, "monthly-report-2026-12-20-seo.pdf")
+        write_pdf(cls.reports, "seo-report-2026-12-20.pdf")
+        with open(os.path.join(cls.reports, "export.csv"), "w", encoding="utf-8") as f:
+            f.write("a,b\n")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.tmp.cleanup()
+        os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
+        os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
+
+    def get(self, path):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn.request("GET", path)
+        res = conn.getresponse()
+        body = res.read()
+        headers = {k.lower(): v for k, v in res.getheaders()}
+        conn.close()
+        return res.status, headers, body
+
+    def post(self, path, obj=None):
+        raw = json.dumps({} if obj is None else obj).encode()
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn.request("POST", path, body=raw, headers={"Content-Type": "application/json", "Content-Length": str(len(raw))})
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, body
+
+    def test_list_and_stream_pdf_headers(self):
+        status, headers, body = self.get("/api/reports")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        names = [row["name"] for row in payload["reports"]]
+        self.assertIn("monthly-report-2026-12-20-combined.pdf", names)
+        self.assertIn("seo-report-2026-12-20.pdf", names)
+        self.assertNotIn("export.csv", names)
+        self.assertEqual(payload["packs"][0]["date"], "2026-12-20")
+        self.assertFalse(payload["generate_configured"])
+        self.assertNotIn(self.reports, body.decode())
+
+        status, headers, body = self.get("/api/reports/monthly-report-2026-12-20-seo.pdf")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("content-type"), "application/pdf")
+        self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(headers.get("content-disposition"), 'inline; filename="monthly-report-2026-12-20-seo.pdf"')
+        self.assertTrue(body.startswith(b"%PDF"))
+
+        status, headers, body = self.get("/api/reports/monthly-report-2026-12-20-seo.pdf?download=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("content-type"), "application/pdf")
+        self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(headers.get("content-disposition"), 'attachment; filename="monthly-report-2026-12-20-seo.pdf"')
+
+        status, _, body = self.get("/api/reports/../server.py")
+        self.assertEqual(status, 400)
+        self.assertNotIn(b"/agent", body)
+        self.assertNotIn(self.reports.encode(), body)
+        status, _, body = self.get("/api/reports/%2e%2e%2fserver.py")
+        self.assertEqual(status, 400)
+        status, _, body = self.get("/api/reports/export.csv")
+        self.assertEqual(status, 400)
+        status, _, body = self.get("/api/reports/missing-report.pdf")
+        self.assertEqual(status, 404)
+        self.assertNotIn(self.reports.encode(), body)
+        status, _, page = self.get("/reports.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Generate PDF now", page)
+        self.assertIn(b"reports.js", page)
+
+    def test_generate_unconfigured_success_and_upstream_failure(self):
+        os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
+        os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
+        status, body = self.post("/api/reports/generate")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["error"], "PDF generation is not configured yet.")
+
+        stub = _N8nStub(status=200)
+        secret = "super-secret-webhook-token"
+        try:
+            os.environ["N8N_PDF_WEBHOOK_URL"] = stub.url
+            os.environ["N8N_PDF_WEBHOOK_SECRET"] = secret
+            status, body = self.post("/api/reports/generate")
+            self.assertEqual(status, 202, body.decode())
+            payload = json.loads(body)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["message"], "PDF run started. Checking for new reports…")
+            self.assertNotIn(secret, body.decode())
+            self.assertEqual(len(stub.calls), 1)
+            self.assertEqual(stub.calls[0]["body"], b"{}")
+            self.assertEqual(stub.calls[0]["headers"].get("content-type"), "application/json")
+            self.assertEqual(stub.calls[0]["headers"].get("x-seo-board-token"), secret)
+            listed = json.loads(self.get("/api/reports")[2])
+            self.assertTrue(listed["generate_configured"])
+        finally:
+            stub.close()
+
+        failing = _N8nStub(status=500)
+        try:
+            os.environ["N8N_PDF_WEBHOOK_URL"] = failing.url
+            os.environ["N8N_PDF_WEBHOOK_SECRET"] = secret
+            status, body = self.post("/api/reports/generate")
+            self.assertEqual(status, 502)
+            text = body.decode()
+            self.assertNotIn(secret, text)
+            self.assertNotIn(failing.url, text)
+            self.assertNotIn("Traceback", text)
+            self.assertIn("error", json.loads(body))
+        finally:
+            failing.close()
+            os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
+            os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
+
+    def test_missing_reports_dir_is_graceful(self):
+        previous = os.environ.get("REPORTS_DIR")
+        os.environ["REPORTS_DIR"] = os.path.join(self.tmp.name, "missing-reports")
+        try:
+            status, _, body = self.get("/api/reports")
+            self.assertEqual(status, 200)
+            payload = json.loads(body)
+            self.assertEqual(payload["reports"], [])
+            self.assertEqual(payload["packs"], [])
+            self.assertEqual(payload["other_reports"], [])
+        finally:
+            if previous is None:
+                os.environ.pop("REPORTS_DIR", None)
+            else:
+                os.environ["REPORTS_DIR"] = previous
 
 
 if __name__ == "__main__":

@@ -111,7 +111,7 @@ Open the burger menu, then Settings.
 Optional. Save a key only if you want live Domain Rating.
 
 ## Using the board
-- **Menu:** the burger button opens Overview, Traffic, Search, Heatmaps & UX, Tools and Settings.
+- **Menu:** the burger button opens Overview, Traffic, Search, Reports, Heatmaps & UX, Tools and Settings.
 - **Print or save as PDF:** the "Print or save as PDF" button.
 - **Save snapshot:** the "Save snapshot (HTML)" button downloads a standalone copy of the board.
 - **Tools:** upload Semrush or Screaming Frog CSV exports. Files stay in the browser tab.
@@ -122,6 +122,8 @@ If the NAS already uses ports 80 and 443, start with the ZimaOS overlay so Caddy
 docker compose -f docker-compose.yml -f docker-compose.tunnel.yml -f docker-compose.zimaos.yml up -d --build
 ```
 Point Cloudflare Tunnel at Caddy on the `seo-board` Docker network, port 80. The Oracle `docker-compose.yml` flow is unchanged if you do not add this overlay.
+
+Monthly PDFs are listed on the Reports page. Mount the n8n reports folder read-only into the app as `/reports`, and set `REPORTS_DIR=/reports`. To enable **Generate PDF now**, set `N8N_PDF_WEBHOOK_URL` and `N8N_PDF_WEBHOOK_SECRET` on the app container. Keep those values private; they are never shown in the board.
 
 ## Client share links (no login, expiring)
 1. Click "Save snapshot (HTML)" and note where the file is saved.
