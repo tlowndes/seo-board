@@ -1,10 +1,50 @@
 """Server-side settings and small JSON files. Secrets never leave this process in full."""
 import json
 import os
+import re
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.RLock()
+
+WIDGET_TYPES = (
+    "status",
+    "search_kpis",
+    "traffic_kpis",
+    "clarity_summary",
+    "search_queries",
+    "search_pages",
+    "search_chart",
+    "trend_chart",
+    "ranking_bands",
+    "traffic_channels",
+    "traffic_pages",
+    "traffic_chart",
+    "device_split",
+    "clarity_pages",
+    "quick_links",
+    "notes",
+    "ahrefs",
+)
+WIDGET_SIZES = ("half", "full")
+MAX_WIDGETS = 20
+MAX_NOTE_LEN = 4000
+WIDGET_ID_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
+DEFAULT_WIDGETS = (
+    {"id": "status", "type": "status", "size": "full"},
+    {"id": "search_kpis", "type": "search_kpis", "size": "full"},
+    {"id": "traffic_kpis", "type": "traffic_kpis", "size": "half"},
+    {"id": "device_split", "type": "device_split", "size": "half"},
+    {"id": "trend_chart", "type": "trend_chart", "size": "full"},
+    {"id": "ranking_bands", "type": "ranking_bands", "size": "half"},
+    {"id": "traffic_channels", "type": "traffic_channels", "size": "half"},
+    {"id": "search_queries", "type": "search_queries", "size": "full"},
+    {"id": "search_pages", "type": "search_pages", "size": "half"},
+    {"id": "traffic_pages", "type": "traffic_pages", "size": "half"},
+    {"id": "clarity_summary", "type": "clarity_summary", "size": "full"},
+    {"id": "ahrefs", "type": "ahrefs", "size": "full"},
+    {"id": "quick_links", "type": "quick_links", "size": "full"},
+)
 
 SECRET_KEYS = (
     "ahrefs_key",
@@ -25,6 +65,10 @@ def shares_dir():
 
 def settings_path():
     return os.path.join(data_dir(), "settings.json")
+
+
+def dashboard_path():
+    return os.path.join(data_dir(), "dashboard.json")
 
 
 def _ensure_data():
@@ -140,3 +184,90 @@ def source_status():
         },
         "ahrefs": {"connected": s["ahrefs_key_set"], "optional": True},
     }
+
+
+def default_dashboard():
+    return {"widgets": [dict(item) for item in DEFAULT_WIDGETS]}
+
+
+def _clean_note(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Notes must be plain text.")
+    text = value.replace("\x00", "")
+    if len(text) > MAX_NOTE_LEN:
+        raise ValueError("Notes can be at most %d characters." % MAX_NOTE_LEN)
+    return text
+
+
+def validate_dashboard(payload, ignore_unknown=False):
+    """Return a cleaned layout or raise ValueError."""
+    if not isinstance(payload, dict):
+        raise ValueError("Send a dashboard layout object.")
+    widgets = payload.get("widgets")
+    if not isinstance(widgets, list):
+        raise ValueError("Layout must include a widgets list.")
+    if len(widgets) > MAX_WIDGETS:
+        raise ValueError("A dashboard can have at most %d widgets." % MAX_WIDGETS)
+    cleaned = []
+    seen_ids = set()
+    seen_types = set()
+    for item in widgets:
+        if not isinstance(item, dict):
+            if ignore_unknown:
+                continue
+            raise ValueError("Each widget must be an object.")
+        widget_id = str(item.get("id") or "").strip()
+        widget_type = str(item.get("type") or "").strip()
+        size = str(item.get("size") or "").strip()
+        if widget_type not in WIDGET_TYPES:
+            if ignore_unknown:
+                continue
+            raise ValueError("Unknown widget type.")
+        if not WIDGET_ID_RE.match(widget_id):
+            if ignore_unknown:
+                continue
+            raise ValueError("Each widget needs a short id.")
+        if widget_id in seen_ids or widget_type in seen_types:
+            if ignore_unknown:
+                continue
+            raise ValueError("Widget ids must be unique." if widget_id in seen_ids else "Each widget type can appear only once.")
+        if size not in WIDGET_SIZES:
+            if ignore_unknown:
+                continue
+            raise ValueError("Widget size must be half or full.")
+        seen_ids.add(widget_id)
+        seen_types.add(widget_type)
+        out = {"id": widget_id, "type": widget_type, "size": size}
+        if widget_type == "notes":
+            try:
+                out["text"] = _clean_note(item.get("text"))
+            except ValueError:
+                if ignore_unknown:
+                    out["text"] = ""
+                else:
+                    raise
+        cleaned.append(out)
+    return {"widgets": cleaned}
+
+
+def load_dashboard():
+    with _lock:
+        raw = read_json(dashboard_path(), None)
+        if raw is None:
+            return default_dashboard()
+        try:
+            cleaned = validate_dashboard(raw, ignore_unknown=True)
+        except ValueError:
+            return default_dashboard()
+        if not cleaned["widgets"]:
+            return default_dashboard()
+        return cleaned
+
+
+def save_dashboard(payload):
+    cleaned = validate_dashboard(payload)
+    with _lock:
+        atomic_write(dashboard_path(), cleaned, 0o600)
+        return cleaned

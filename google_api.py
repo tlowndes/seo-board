@@ -430,6 +430,93 @@ def _num(value):
     return n
 
 
+LOW_CTR_IMPRESSIONS = 20
+LOW_CTR_PERCENT = 2.0
+POSITION_BANDS = (
+    ("1-3", "Pos 1–3", 0, 3),
+    ("4-10", "Pos 4–10", 3, 10),
+    ("11-20", "Pos 11–20", 10, 20),
+    ("21+", "Pos 21+", 20, None),
+)
+
+
+def pct_change(current, previous):
+    if current is None or previous is None:
+        return None
+    try:
+        prev = float(previous)
+        cur = float(current)
+    except (TypeError, ValueError):
+        return None
+    if prev == 0:
+        return None
+    return round(((cur - prev) / prev) * 1000) / 10
+
+
+def ctr_as_percent(ctr):
+    if ctr is None or ctr == "":
+        return None
+    try:
+        value = float(ctr)
+    except (TypeError, ValueError):
+        return None
+    return value * 100 if value <= 1 else value
+
+
+def is_low_ctr(impressions, ctr):
+    """Flag rows with meaningful impressions and CTR under 2%.
+
+    Board payloads store CTR as a percentage, so 1.8 means 1.8%.
+    """
+    try:
+        impr = float(impressions or 0)
+        percent = None if ctr is None or ctr == "" else float(ctr)
+    except (TypeError, ValueError):
+        return False
+    return impr >= LOW_CTR_IMPRESSIONS and percent is not None and percent < LOW_CTR_PERCENT
+
+
+def position_bands(rows):
+    counts = {key: 0 for key, _label, _lo, _hi in POSITION_BANDS}
+    for row in rows or []:
+        pos = row.get("position")
+        if pos is None:
+            continue
+        try:
+            value = float(pos)
+        except (TypeError, ValueError):
+            continue
+        if value <= 3:
+            counts["1-3"] += 1
+        elif value <= 10:
+            counts["4-10"] += 1
+        elif value <= 20:
+            counts["11-20"] += 1
+        else:
+            counts["21+"] += 1
+    return [
+        {"id": key, "label": label, "queries": counts[key]}
+        for key, label, _lo, _hi in POSITION_BANDS
+    ]
+
+
+def normalise_device(name):
+    text = str(name or "").strip().lower()
+    if "mobile" in text:
+        return "Mobile"
+    if "tablet" in text:
+        return "Tablet"
+    if "desktop" in text:
+        return "Desktop"
+    return str(name or "Unknown").strip() or "Unknown"
+
+
+def kpi_deltas(current, previous, keys):
+    current = current or {}
+    previous = previous or {}
+    return {key: pct_change(current.get(key), previous.get(key)) for key in keys}
+
+
 def _cache_key(prefix, *parts):
     raw = "|".join(str(p) for p in parts)
     digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -475,7 +562,7 @@ def ga4_dashboard(range_key):
         raise ApiError(400, str(e))
     if not pid:
         raise ApiError(200, "Choose a GA4 property in Settings.", connected=False)
-    cache_path = _cache_key("ga4", pid, range_key)
+    cache_path = _cache_key("ga4v2", pid, range_key)
     cached = _cache_get(cache_path)
     if cached:
         cached = dict(cached)
@@ -528,6 +615,39 @@ def ga4_dashboard(range_key):
         "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
         "limit": 12,
     })
+    previous_daily = None
+    previous_pages = None
+    devices = None
+    try:
+        previous_daily = _ga4_report(pid, {
+            "dateRanges": [{"startDate": prev_start.isoformat(), "endDate": prev_end.isoformat()}],
+            "dimensions": [{"name": "date"}],
+            "metrics": [{"name": "sessions"}, {"name": "activeUsers"}, {"name": "screenPageViews"}],
+            "orderBys": [{"dimension": {"dimensionName": "date"}}],
+            "limit": 100,
+        })
+    except ApiError:
+        previous_daily = None
+    try:
+        previous_pages = _ga4_report(pid, {
+            "dateRanges": [{"startDate": prev_start.isoformat(), "endDate": prev_end.isoformat()}],
+            "dimensions": [{"name": "pagePath"}, {"name": "pageTitle"}],
+            "metrics": [{"name": "screenPageViews"}, {"name": "activeUsers"}, {"name": "sessions"}],
+            "orderBys": [{"metric": {"metricName": "screenPageViews"}, "desc": True}],
+            "limit": 15,
+        })
+    except ApiError:
+        previous_pages = None
+    try:
+        devices = _ga4_report(pid, {
+            "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
+            "dimensions": [{"name": "deviceCategory"}],
+            "metrics": [{"name": "sessions"}, {"name": "activeUsers"}],
+            "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
+            "limit": 8,
+        })
+    except ApiError:
+        devices = None
 
     _, cur = parse_ga4_rows(current)
     _, prev = parse_ga4_rows(previous)
@@ -535,6 +655,9 @@ def ga4_dashboard(range_key):
     page_rows, _ = parse_ga4_rows(pages)
     channel_rows, _ = parse_ga4_rows(channels)
     source_rows, _ = parse_ga4_rows(sources)
+    prev_daily_rows, _ = parse_ga4_rows(previous_daily) if previous_daily else ([], {})
+    prev_page_rows, _ = parse_ga4_rows(previous_pages) if previous_pages else ([], {})
+    device_rows, _ = parse_ga4_rows(devices) if devices else ([], {})
 
     def kpi(block):
         users = block.get("activeUsers") or 0
@@ -555,8 +678,11 @@ def ga4_dashboard(range_key):
         "range": range_key,
         "start": start.isoformat(),
         "end": end.isoformat(),
+        "prev_start": prev_start.isoformat(),
+        "prev_end": prev_end.isoformat(),
         "kpis": kpi(cur),
         "previous": kpi(prev),
+        "deltas": kpi_deltas(kpi(cur), kpi(prev), ("active_users", "sessions", "views", "engagement_rate")),
         "daily": [
             {
                 "date": _ga4_date(r.get("date")),
@@ -565,6 +691,15 @@ def ga4_dashboard(range_key):
                 "views": r.get("screenPageViews") or 0,
             }
             for r in daily_rows
+        ],
+        "previous_daily": [
+            {
+                "date": _ga4_date(r.get("date")),
+                "sessions": r.get("sessions") or 0,
+                "active_users": r.get("activeUsers") or 0,
+                "views": r.get("screenPageViews") or 0,
+            }
+            for r in prev_daily_rows
         ],
         "pages": [
             {
@@ -575,6 +710,24 @@ def ga4_dashboard(range_key):
                 "sessions": r.get("sessions") or 0,
             }
             for r in page_rows
+        ],
+        "previous_pages": [
+            {
+                "path": r.get("pagePath") or "",
+                "title": r.get("pageTitle") or "",
+                "views": r.get("screenPageViews") or 0,
+                "users": r.get("activeUsers") or 0,
+                "sessions": r.get("sessions") or 0,
+            }
+            for r in prev_page_rows
+        ],
+        "devices": [
+            {
+                "device": normalise_device(r.get("deviceCategory")),
+                "sessions": r.get("sessions") or 0,
+                "users": r.get("activeUsers") or 0,
+            }
+            for r in device_rows
         ],
         "channels": [
             {
@@ -613,7 +766,7 @@ def gsc_dashboard(range_key):
     site = (s.get("gsc_site_url") or "").strip()
     if not site:
         raise ApiError(200, "Choose a Search Console site in Settings.", connected=False)
-    cache_path = _cache_key("gsc", site, range_key)
+    cache_path = _cache_key("gscv2", site, range_key)
     cached = _cache_get(cache_path)
     if cached:
         cached = dict(cached)
@@ -632,6 +785,41 @@ def gsc_dashboard(range_key):
     pages = parse_gsc_rows(_gsc_query(site, {
         "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["page"], "rowLimit": 15,
     }))
+    previous_daily = []
+    previous_queries = []
+    previous_pages = []
+    band_queries = queries
+    devices = []
+    try:
+        previous_daily = parse_gsc_rows(_gsc_query(site, {
+            "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["date"], "rowLimit": 100,
+        }))
+    except ApiError:
+        previous_daily = []
+    try:
+        previous_queries = parse_gsc_rows(_gsc_query(site, {
+            "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["query"], "rowLimit": 15,
+        }))
+    except ApiError:
+        previous_queries = []
+    try:
+        previous_pages = parse_gsc_rows(_gsc_query(site, {
+            "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["page"], "rowLimit": 15,
+        }))
+    except ApiError:
+        previous_pages = []
+    try:
+        band_queries = parse_gsc_rows(_gsc_query(site, {
+            "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["query"], "rowLimit": 250,
+        }))
+    except ApiError:
+        band_queries = queries
+    try:
+        devices = parse_gsc_rows(_gsc_query(site, {
+            "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["device"], "rowLimit": 8,
+        }))
+    except ApiError:
+        devices = []
 
     def kpi(rows):
         if not rows:
@@ -646,6 +834,50 @@ def gsc_dashboard(range_key):
         }
 
     daily_sorted = sorted(daily, key=lambda r: (r.get("keys") or [""])[0])
+    previous_daily_sorted = sorted(previous_daily, key=lambda r: (r.get("keys") or [""])[0])
+
+    def gsc_daily_row(r):
+        return {
+            "date": (r.get("keys") or [""])[0],
+            "clicks": r.get("clicks") or 0,
+            "impressions": r.get("impressions") or 0,
+            "ctr": None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10,
+            "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
+        }
+
+    def gsc_query_row(r):
+        ctr = None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10
+        impressions = r.get("impressions") or 0
+        return {
+            "query": (r.get("keys") or [""])[0],
+            "clicks": r.get("clicks") or 0,
+            "impressions": impressions,
+            "ctr": ctr,
+            "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
+            "low_ctr": is_low_ctr(impressions, ctr),
+        }
+
+    def gsc_page_row(r):
+        ctr = None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10
+        impressions = r.get("impressions") or 0
+        return {
+            "page": (r.get("keys") or [""])[0],
+            "clicks": r.get("clicks") or 0,
+            "impressions": impressions,
+            "ctr": ctr,
+            "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
+            "low_ctr": is_low_ctr(impressions, ctr),
+        }
+
+    band_rows = [
+        {
+            "query": (r.get("keys") or [""])[0],
+            "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
+        }
+        for r in band_queries
+    ]
+    current_kpis = kpi(current)
+    previous_kpis = kpi(previous)
     out = {
         "connected": True,
         "cached": False,
@@ -653,38 +885,32 @@ def gsc_dashboard(range_key):
         "range": range_key,
         "start": start.isoformat(),
         "end": end.isoformat(),
-        "kpis": kpi(current),
-        "previous": kpi(previous),
-        "daily": [
+        "prev_start": prev_start.isoformat(),
+        "prev_end": prev_end.isoformat(),
+        "kpis": current_kpis,
+        "previous": previous_kpis,
+        "deltas": kpi_deltas(current_kpis, previous_kpis, ("clicks", "impressions", "ctr", "position")),
+        "daily": [gsc_daily_row(r) for r in daily_sorted],
+        "previous_daily": [gsc_daily_row(r) for r in previous_daily_sorted],
+        "queries": [gsc_query_row(r) for r in queries],
+        "previous_queries": [gsc_query_row(r) for r in previous_queries],
+        "pages": [gsc_page_row(r) for r in pages],
+        "previous_pages": [gsc_page_row(r) for r in previous_pages],
+        "position_bands": position_bands(band_rows),
+        "devices": [
             {
-                "date": (r.get("keys") or [""])[0],
+                "device": normalise_device((r.get("keys") or [""])[0]),
                 "clicks": r.get("clicks") or 0,
                 "impressions": r.get("impressions") or 0,
                 "ctr": None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10,
                 "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
             }
-            for r in daily_sorted
+            for r in devices
         ],
-        "queries": [
-            {
-                "query": (r.get("keys") or [""])[0],
-                "clicks": r.get("clicks") or 0,
-                "impressions": r.get("impressions") or 0,
-                "ctr": None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10,
-                "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
-            }
-            for r in queries
-        ],
-        "pages": [
-            {
-                "page": (r.get("keys") or [""])[0],
-                "clicks": r.get("clicks") or 0,
-                "impressions": r.get("impressions") or 0,
-                "ctr": None if r.get("ctr") is None else round(float(r["ctr"]) * 1000) / 10,
-                "position": None if r.get("position") is None else round(float(r["position"]) * 10) / 10,
-            }
-            for r in pages
-        ],
+        "low_ctr_rule": {
+            "impressions_min": LOW_CTR_IMPRESSIONS,
+            "ctr_below_percent": LOW_CTR_PERCENT,
+        },
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
     _cache_put(cache_path, out)

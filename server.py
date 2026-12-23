@@ -4,6 +4,8 @@ Routes:
   GET  /api/dr?domains=a.com,b.com   Domain Rating for up to 5 domains (cached 6 hours)
   GET  /api/settings                 redacted connection status
   POST /api/settings                 save keys and property IDs (JSON)
+  GET  /api/dashboard/layout         saved Overview widget layout
+  PUT  /api/dashboard/layout         save Overview widget layout (JSON)
   GET  /api/status                   which live sources are ready
   GET  /api/google/connect           start Google OAuth
   GET  /api/google/callback          OAuth redirect
@@ -125,12 +127,16 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def read_json_body(self, limit=16384):
+    def read_json_body(self, limit=16384, reject_oversize=False):
         if "application/json" not in self.headers.get("Content-Type", ""):
             self.send_json(415, {"error": {"message": "Send JSON."}})
             return None
         try:
-            length = min(int(self.headers.get("Content-Length", "0")), limit)
+            raw_len = int(self.headers.get("Content-Length", "0"))
+            if reject_oversize and raw_len > limit:
+                self.send_json(400, {"error": {"message": "That request is too large."}})
+                return None
+            length = min(raw_len, limit)
             body = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, TypeError):
             self.send_json(400, {"error": {"message": "Could not read the request."}})
@@ -190,6 +196,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.serve_share(path[3:])
         if path == "/api/settings":
             return self.send_json(200, store.public_settings(redirect_uri(self)))
+        if path == "/api/dashboard/layout":
+            return self.send_json(200, store.load_dashboard())
         if path == "/api/status":
             return self.send_json(200, store.source_status())
         if path == "/api/google/connect":
@@ -358,6 +366,22 @@ class Handler(SimpleHTTPRequestHandler):
         if updates:
             store.save_settings(updates)
         return self.send_json(200, store.public_settings(redirect_uri(self)))
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        if path == "/api/dashboard/layout":
+            return self.save_dashboard()
+        return self.send_json(404, {"error": {"message": "Not found."}})
+
+    def save_dashboard(self):
+        body = self.read_json_body(limit=32768, reject_oversize=True)
+        if body is None:
+            return
+        try:
+            saved = store.save_dashboard(body)
+        except ValueError as e:
+            return self.send_json(400, {"error": {"message": str(e)}})
+        return self.send_json(200, saved)
 
 
 if __name__ == "__main__":

@@ -258,5 +258,264 @@ class ShareAndHttpTest(unittest.TestCase):
         self.assertFalse(json.loads(body)["connected"])
 
 
+class DashboardLayoutTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = os.path.join(self.tmp.name, "data")
+        os.makedirs(self.data)
+        os.environ["SEO_BOARD_DATA"] = self.data
+        os.environ["SHARES_DIR"] = os.path.join(self.tmp.name, "shares")
+        os.makedirs(os.environ["SHARES_DIR"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_layout_when_missing(self):
+        layout = store.load_dashboard()
+        types = [w["type"] for w in layout["widgets"]]
+        self.assertEqual(types, [w["type"] for w in store.DEFAULT_WIDGETS])
+        self.assertTrue(all(w["size"] in store.WIDGET_SIZES for w in layout["widgets"]))
+        self.assertFalse(os.path.exists(store.dashboard_path()))
+
+    def test_valid_save_and_load(self):
+        payload = {
+            "widgets": [
+                {"id": "status", "type": "status", "size": "full"},
+                {"id": "search_kpis", "type": "search_kpis", "size": "half"},
+                {"id": "notes", "type": "notes", "size": "full", "text": "Check titles on /pricing"},
+            ]
+        }
+        saved = store.save_dashboard(payload)
+        loaded = store.load_dashboard()
+        self.assertEqual(saved, loaded)
+        self.assertEqual(loaded["widgets"][2]["text"], "Check titles on /pricing")
+        self.assertEqual(oct(os.stat(store.dashboard_path()).st_mode & 0o777), "0o600")
+
+    def test_notes_persist_and_stay_plain_text(self):
+        store.save_dashboard({
+            "widgets": [{"id": "notes", "type": "notes", "size": "half", "text": "<script>alert(1)</script>\nKeep going"}]
+        })
+        loaded = store.load_dashboard()
+        self.assertEqual(loaded["widgets"][0]["text"], "<script>alert(1)</script>\nKeep going")
+
+    def test_invalid_type_size_and_duplicates_rejected(self):
+        with self.assertRaises(ValueError):
+            store.save_dashboard({"widgets": [{"id": "x", "type": "made_up", "size": "full"}]})
+        with self.assertRaises(ValueError):
+            store.save_dashboard({"widgets": [{"id": "status", "type": "status", "size": "wide"}]})
+        with self.assertRaises(ValueError):
+            store.save_dashboard({"widgets": [
+                {"id": "a", "type": "status", "size": "full"},
+                {"id": "b", "type": "status", "size": "half"},
+            ]})
+        with self.assertRaises(ValueError):
+            store.save_dashboard({"widgets": [{"id": "notes", "type": "notes", "size": "full", "text": "x" * 4001}]})
+        with self.assertRaises(ValueError):
+            store.save_dashboard({"widgets": [{"id": "notes", "type": "notes", "size": "full", "text": ["nope"]}]})
+        self.assertFalse(os.path.exists(store.dashboard_path()))
+
+    def test_corrupt_file_falls_back_to_default(self):
+        with open(store.dashboard_path(), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        layout = store.load_dashboard()
+        self.assertEqual([w["type"] for w in layout["widgets"]], [w["type"] for w in store.DEFAULT_WIDGETS])
+        store.atomic_write(store.dashboard_path(), {"widgets": [{"id": "bad", "type": "hack", "size": "full"}]}, 0o600)
+        layout = store.load_dashboard()
+        self.assertEqual(layout, store.default_dashboard())
+
+    def test_unknown_widgets_are_ignored_and_valid_ones_kept(self):
+        store.atomic_write(store.dashboard_path(), {
+            "widgets": [
+                {"id": "status", "type": "status", "size": "full"},
+                {"id": "legacy", "type": "old_widget", "size": "full"},
+                {"id": "trend_chart", "type": "trend_chart", "size": "full"},
+                {"id": "notes", "type": "notes", "size": "half", "text": "Keep me"},
+            ]
+        }, 0o600)
+        layout = store.load_dashboard()
+        self.assertEqual([w["type"] for w in layout["widgets"]], ["status", "trend_chart", "notes"])
+        self.assertEqual(layout["widgets"][2]["text"], "Keep me")
+
+    def test_older_saved_layout_still_loads(self):
+        store.save_dashboard({
+            "widgets": [
+                {"id": "status", "type": "status", "size": "full"},
+                {"id": "search_chart", "type": "search_chart", "size": "half"},
+                {"id": "traffic_chart", "type": "traffic_chart", "size": "half"},
+            ]
+        })
+        layout = store.load_dashboard()
+        self.assertEqual([w["type"] for w in layout["widgets"]], ["status", "search_chart", "traffic_chart"])
+
+
+class ChartAggregationTest(unittest.TestCase):
+    def test_position_bands(self):
+        bands = google_api.position_bands([
+            {"position": 1.2},
+            {"position": 3},
+            {"position": 4.0},
+            {"position": 10},
+            {"position": 11.4},
+            {"position": 20},
+            {"position": 21},
+            {"position": None},
+        ])
+        self.assertEqual([b["queries"] for b in bands], [2, 2, 2, 1])
+        self.assertEqual(bands[2]["label"], "Pos 11–20")
+
+    def test_previous_period_deltas(self):
+        self.assertEqual(google_api.pct_change(120, 100), 20.0)
+        self.assertEqual(google_api.pct_change(80, 100), -20.0)
+        self.assertIsNone(google_api.pct_change(10, 0))
+        self.assertIsNone(google_api.pct_change(10, None))
+        deltas = google_api.kpi_deltas(
+            {"clicks": 50, "impressions": 200, "ctr": 4.0, "position": 8.0},
+            {"clicks": 40, "impressions": 250, "ctr": 5.0, "position": 10.0},
+            ("clicks", "impressions", "ctr", "position"),
+        )
+        self.assertEqual(deltas["clicks"], 25.0)
+        self.assertEqual(deltas["impressions"], -20.0)
+        self.assertEqual(deltas["ctr"], -20.0)
+        self.assertEqual(deltas["position"], -20.0)
+
+    def test_device_split_normalise(self):
+        self.assertEqual(google_api.normalise_device("MOBILE"), "Mobile")
+        self.assertEqual(google_api.normalise_device("desktop"), "Desktop")
+        self.assertEqual(google_api.normalise_device("Tablet"), "Tablet")
+        self.assertEqual(google_api.normalise_device("smart tv"), "smart tv")
+
+    def test_low_ctr_flagging(self):
+        self.assertTrue(google_api.is_low_ctr(20, 1.9))
+        self.assertTrue(google_api.is_low_ctr(80, 0.4))
+        self.assertFalse(google_api.is_low_ctr(19, 0.4))
+        self.assertFalse(google_api.is_low_ctr(40, 2.0))
+        self.assertFalse(google_api.is_low_ctr(40, None))
+
+    def test_clarity_js_errors_and_zero_sessions(self):
+        parsed = clarity_api.parse_clarity([
+            {"metricName": "Traffic", "information": [{
+                "totalSessionCount": "0", "totalBotSessionCount": "0", "distinctUserCount": "0",
+            }]},
+            {"metricName": "ScrollDepth", "information": [{"averageScrollDepth": 0}]},
+            {"metricName": "ScriptErrorCount", "information": [{
+                "sessionsCount": "0", "sessionsWithMetricPercentage": 0, "subTotal": "0",
+            }]},
+            {"metricName": "RageClickCount", "information": [{
+                "sessionsCount": "0", "sessionsWithMetricPercentage": 0, "subTotal": "0",
+            }]},
+        ])
+        self.assertEqual(parsed["metrics"]["sessions"], 0)
+        self.assertTrue(parsed["metrics"]["zero_sessions"])
+        self.assertEqual(parsed["metrics"]["js_errors"]["percent"], 0)
+        self.assertEqual(parsed["metrics"]["scroll_depth"], 0)
+
+
+class DashboardHttpTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.data = os.path.join(cls.tmp.name, "data")
+        cls.shares = os.path.join(cls.tmp.name, "shares")
+        os.makedirs(cls.data)
+        os.makedirs(cls.shares)
+        os.environ["SEO_BOARD_DATA"] = cls.data
+        os.environ["SHARES_DIR"] = cls.shares
+        token = "c" * 24
+        html_name = token + ".html"
+        with open(os.path.join(cls.shares, html_name), "w", encoding="utf-8") as f:
+            f.write("<html><body>shared report</body></html>")
+        expires = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        with open(os.path.join(cls.shares, "shares.json"), "w", encoding="utf-8") as f:
+            json.dump({token: {"file": html_name, "expires": expires, "label": "Client"}}, f)
+        cls.token = token
+        store.save_settings({"ahrefs_key": "ahrefs-secret-key-1234", "clarity_token": "clarity-token-9876"})
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.tmp.cleanup()
+
+    def get(self, path):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", path)
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, body
+
+    def put(self, path, obj, raw=None, content_type="application/json"):
+        payload = raw if raw is not None else json.dumps(obj).encode()
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("PUT", path, body=payload, headers={"Content-Type": content_type, "Content-Length": str(len(payload))})
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, body
+
+    def test_http_default_save_load_and_notes(self):
+        status, body = self.get("/api/dashboard/layout")
+        self.assertEqual(status, 200)
+        layout = json.loads(body)
+        self.assertEqual([w["type"] for w in layout["widgets"]], [w["type"] for w in store.DEFAULT_WIDGETS])
+        dumped = body.decode()
+        self.assertNotIn("ahrefs-secret-key-1234", dumped)
+        self.assertNotIn("clarity-token-9876", dumped)
+
+        status, body = self.put("/api/dashboard/layout", {
+            "widgets": [
+                {"id": "quick_links", "type": "quick_links", "size": "full"},
+                {"id": "notes", "type": "notes", "size": "full", "text": "Refresh the homepage copy"},
+            ]
+        })
+        self.assertEqual(status, 200, body.decode())
+        saved = json.loads(body)
+        self.assertEqual(saved["widgets"][1]["text"], "Refresh the homepage copy")
+        status, body = self.get("/api/dashboard/layout")
+        self.assertEqual(json.loads(body)["widgets"][1]["text"], "Refresh the homepage copy")
+
+        status, _, share = self._share()
+        self.assertEqual(status, 200)
+        self.assertIn(b"shared report", share)
+
+    def _share(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/s/" + self.token)
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, {k.lower(): v for k, v in res.getheaders()}, body
+
+    def test_http_rejects_invalid_and_oversize(self):
+        status, body = self.put("/api/dashboard/layout", {
+            "widgets": [{"id": "status", "type": "unknown", "size": "full"}]
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("Unknown widget type", body.decode())
+        status, body = self.put("/api/dashboard/layout", {
+            "widgets": [{"id": "status", "type": "status", "size": "wide"}]
+        })
+        self.assertEqual(status, 400)
+        huge = json.dumps({"widgets": [{"id": "notes", "type": "notes", "size": "full", "text": "n" * 40000}]}).encode()
+        status, body = self.put("/api/dashboard/layout", None, raw=huge)
+        self.assertEqual(status, 400)
+        self.assertIn("too large", body.decode())
+
+    def test_http_corrupt_fallback(self):
+        with open(store.dashboard_path(), "w", encoding="utf-8") as f:
+            f.write("[]")
+        status, body = self.get("/api/dashboard/layout")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), store.default_dashboard())
+        status, page = self.get("/index.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"dashboard.js", page)
+        self.assertIn(b"charts.js", page)
+        self.assertIn(b"Customise", page)
+
+
 if __name__ == "__main__":
     unittest.main()
