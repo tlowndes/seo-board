@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Heatmaps & UX · SEO board</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Heatmaps & UX</h1>
+    <p class="take">Microsoft Clarity summary metrics. Heatmap images stay in Clarity; this page links straight there.</p>
+  </header>
+  <div id="gate"></div>
+  <div class="card" id="meta" hidden>
+    <p class="notice" id="stamp"></p>
+    <p class="notice" id="quota"></p>
+    <div class="row" style="margin-top:12px">
+      <a class="btn" id="heatBtn" href="#" target="_blank" rel="noopener noreferrer">Open Clarity heatmaps</a>
+      <button type="button" class="ghost" id="refreshBtn">Refresh Clarity data</button>
+    </div>
+    <p class="err" id="err" hidden></p>
+  </div>
+  <section class="kpis" id="kpis" hidden>
+    <div class="card"><div class="kl">Sessions</div><div class="kv" id="kSess">—</div><div class="sub" id="kHuman">Human sessions after bots</div></div>
+    <div class="card"><div class="kl">Scroll depth</div><div class="kv" id="kScroll">—</div><div class="sub">Average</div></div>
+    <div class="card"><div class="kl">Dead clicks</div><div class="kv" id="kDead">—</div><div class="sub">Share of sessions</div></div>
+    <div class="card"><div class="kl">Rage clicks</div><div class="kv" id="kRage">—</div><div class="sub">Share of sessions</div></div>
+    <div class="card"><div class="kl">Quickbacks</div><div class="kv" id="kQuick">—</div><div class="sub">Share of sessions</div></div>
+    <div class="card"><div class="kl">Excessive scrolling</div><div class="kv" id="kEx">—</div><div class="sub">Share of sessions</div></div>
+  </section>
+  <section class="card" id="pagesCard" hidden>
+    <h2>Top pages</h2>
+    <p class="cap">From the last Clarity export, grouped by URL.</p>
+    <div class="tw"><table><thead><tr><th>Page</th><th class="n">Sessions</th><th class="n">Scroll</th><th class="n">Rage %</th><th class="n">Dead %</th></tr></thead><tbody id="tPages"></tbody></table></div>
+  </section>
+</main>
+<script src="nav.js"></script>
+<script>
+(() => {
+const B = window.Board, $ = B.qs;
+function pctOrDash(block) { return block && block.percent != null ? B.pct(block.percent) : "—"; }
+function show(on) { $("meta").hidden = !on; $("kpis").hidden = !on; $("pagesCard").hidden = !on; }
+function render(data) {
+  if (!data.connected) {
+    show(false);
+    B.empty($("gate"), "Microsoft Clarity is not connected yet.", "settings.html");
+    return;
+  }
+  $("gate").replaceChildren();
+  show(true);
+  const when = data.fetched_at ? new Date(data.fetched_at).toLocaleString("en-GB") : "not yet";
+  $("stamp").textContent = "Last updated " + when + (data.cached ? " · served from the saved copy" : "") + (data.stale ? " · older than 6 hours" : "") + ". Clarity only exports the last " + (data.days || 3) + " days.";
+  $("quota").textContent = (data.quota_remaining ?? "—") + " of " + (data.quota_limit || 10) + " Clarity API requests remain today (UTC). The board keeps a copy for at least 6 hours so opening this page does not use the daily allowance.";
+  const btn = $("heatBtn");
+  if (data.heatmaps_url) { btn.href = data.heatmaps_url; btn.hidden = false; }
+  else { btn.hidden = true; }
+  $("refreshBtn").disabled = (data.quota_remaining || 0) < 2;
+  const s = data.summary || {};
+  $("kSess").textContent = B.fmt(s.sessions);
+  $("kHuman").textContent = s.human_sessions == null ? "Human sessions after bots" : B.fmt(s.human_sessions) + " human sessions";
+  $("kScroll").textContent = s.scroll_depth == null ? "—" : B.pct(s.scroll_depth);
+  $("kDead").textContent = pctOrDash(s.dead_clicks);
+  $("kRage").textContent = pctOrDash(s.rage_clicks);
+  $("kQuick").textContent = pctOrDash(s.quickbacks);
+  $("kEx").textContent = pctOrDash(s.excessive_scroll);
+  B.fillTable($("tPages"), 5, data.pages || [], "No page rows in this export.", (r) => {
+    const tr = document.createElement("tr");
+    tr.append(
+      B.td(r.url, "t"),
+      B.td(B.fmt(r.human_sessions ?? r.sessions), "n"),
+      B.td(r.scroll_depth == null ? "" : B.pct(r.scroll_depth), "n"),
+      B.td(r.RageClickCount && r.RageClickCount.percent != null ? B.pct(r.RageClickCount.percent) : "", "n"),
+      B.td(r.DeadClickCount && r.DeadClickCount.percent != null ? B.pct(r.DeadClickCount.percent) : "", "n"),
+    );
+    return tr;
+  });
+}
+async function load(force) {
+  $("err").hidden = true;
+  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  if (!status.clarity.connected) {
+    show(false);
+    B.empty($("gate"), "Microsoft Clarity is not connected yet.", "settings.html");
+    return;
+  }
+  const r = force
+    ? await fetch("api/clarity/refresh", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({days: 3}), cache: "no-store"})
+    : await fetch("api/clarity?days=3", {cache: "no-store"});
+  const data = await r.json();
+  if (!r.ok) {
+    $("err").hidden = false;
+    $("err").textContent = data.error?.message || "Could not load Clarity.";
+    if (data.connected === false) {
+      show(false);
+      B.empty($("gate"), data.error?.message || "Microsoft Clarity is not connected yet.", "settings.html");
+    }
+    return;
+  }
+  render(data);
+}
+$("refreshBtn").addEventListener("click", () => load(true));
+load(false);
+})();
+</script>
+</body>
+</html>

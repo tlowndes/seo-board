@@ -4,3 +4,6 @@ preview
 .git
 __pycache__
 shares
+data
+tests
+__pycache__

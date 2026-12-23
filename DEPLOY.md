@@ -3,7 +3,7 @@
 Address: `https://seo.tomlowndes.co.uk`. Login via `https://auth.tomlowndes.co.uk` with password plus 2FA.
 Everything runs in Docker: Caddy (HTTPS), the board, and Authelia (login). Only ports 80 and 443 are public.
 
-You need: an Oracle Cloud VM (Ubuntu 22.04 or 24.04), your domain, an Ahrefs API v3 key (free), and a password you choose.
+You need: an Oracle Cloud VM (Ubuntu 22.04 or 24.04), your domain, and a password you choose. An Ahrefs API key is optional.
 
 ## Quick install (after steps 1 to 3 and the code is on the VM)
 From `~/seo-board`, run `bash install.sh`. It asks for your email and a login password, sets up the secrets and starts everything. Add your Ahrefs key afterwards on the Settings page. The steps below are the same work done by hand.
@@ -74,8 +74,8 @@ Caddy gets the HTTPS certificates automatically on first visit.
 1. Open `https://seo.tomlowndes.co.uk` and log in as `tom`.
 2. Authelia asks you to register 2FA. The code is written to a file: `cat ~/seo-board/authelia/notification.txt`. Enter the code it shows.
 3. Scan the QR code with an authenticator app, then enter the 6-digit code.
-4. Click Settings at the top of the board, paste your Ahrefs key and press Save. The key is stored on the VM. The page only shows its last four characters.
-5. Type a domain and press Check to see live Domain Rating.
+4. Open the menu, then Settings. Add Google, Clarity and, if you have one, an optional Ahrefs key. Secrets stay on the VM. Pages only show the last four characters.
+5. On Overview, type a domain and press Check to see live Domain Rating when an Ahrefs key is saved.
 
 ## Option: test through a Cloudflare Tunnel (no open ports)
 Use this to try the site through Cloudflare first. Your domain's DNS must be managed by Cloudflare.
@@ -93,9 +93,35 @@ git pull
 docker compose up -d --build
 ```
 
+## Live sources
+Open the burger menu, then Settings.
+
+**Google Analytics 4 and Search Console**
+1. In Google Cloud Console, create an OAuth client of type Web application. Enable the Google Analytics Data API, Google Analytics Admin API and Google Search Console API.
+2. Copy the redirect URI shown on the Settings page (for the live site it is `https://seo.tomlowndes.co.uk/api/google/callback`) into the client's authorised redirect URIs.
+3. Save the client ID and secret, then press Connect with Google. Use a Google account that already has access to the GA4 property and Search Console site. A service account is not used.
+4. Pick or type the GA4 property ID (`442284862` or `properties/442284862`) and the Search Console site (`sc-domain:example.co.uk`).
+
+**Microsoft Clarity**
+1. In the Clarity project, open Settings, Data Export, and generate an API token.
+2. Save the token and the project ID (the ID in the Clarity URL). Heatmap images stay in Clarity; the board links to `https://clarity.microsoft.com/projects/view/<project_id>/heatmaps`.
+3. Clarity allows 10 API requests per project per day. The board caches results on disk for 6 hours.
+
+**Ahrefs**
+Optional. Save a key only if you want live Domain Rating.
+
 ## Using the board
+- **Menu:** the burger button opens Overview, Traffic, Search, Heatmaps & UX, Tools and Settings.
 - **Print or save as PDF:** the "Print or save as PDF" button.
 - **Save snapshot:** the "Save snapshot (HTML)" button downloads a standalone copy of the board.
+- **Tools:** upload Semrush or Screaming Frog CSV exports. Files stay in the browser tab.
+
+## ZimaOS
+If the NAS already uses ports 80 and 443, start with the ZimaOS overlay so Caddy does not bind those ports:
+```
+docker compose -f docker-compose.yml -f docker-compose.tunnel.yml -f docker-compose.zimaos.yml up -d --build
+```
+Point Cloudflare Tunnel at Caddy on the `seo-board` Docker network, port 80. The Oracle `docker-compose.yml` flow is unchanged if you do not add this overlay.
 
 ## Client share links (no login, expiring)
 1. Click "Save snapshot (HTML)" and note where the file is saved.
@@ -114,7 +140,9 @@ Share links are random and expire after the days you set. They show only the sna
 ## Troubleshooting
 - **Page does not load:** check ports 80 and 443 are open (Oracle and the VM firewall), and `docker compose ps`.
 - **Login page does not load:** check the `auth` A record and `docker compose logs -f caddy`.
-- **"No Ahrefs key saved yet":** open Settings on the board and paste your key.
+- **"No Ahrefs key saved yet":** Ahrefs is optional. Open Settings from the menu and paste a key if you want Domain Rating.
+- **Google will not connect:** check the redirect URI matches Settings exactly, including `https://`.
+- **Clarity figures look old:** the board reuses a saved copy for 6 hours to stay inside the daily limit.
 - **Logs:** `docker compose logs -f seo-board`, `docker compose logs -f authelia`, `docker compose logs -f caddy`.
 
 ## Notes

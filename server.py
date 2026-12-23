@@ -2,11 +2,20 @@
 
 Routes:
   GET  /api/dr?domains=a.com,b.com   Domain Rating for up to 5 domains (cached 6 hours)
-  GET  /api/settings                 is an Ahrefs key saved, and its last 4 characters
-  POST /api/settings                 save the Ahrefs key (JSON: {"ahrefs_key": "..."})
+  GET  /api/settings                 redacted connection status
+  POST /api/settings                 save keys and property IDs (JSON)
+  GET  /api/status                   which live sources are ready
+  GET  /api/google/connect           start Google OAuth
+  GET  /api/google/callback          OAuth redirect
+  POST /api/google/disconnect        drop Google tokens
+  GET  /api/google/properties        GA4 properties and Search Console sites
+  GET  /api/ga4?range=28d            cached GA4 dashboard
+  GET  /api/gsc?range=28d            cached Search Console dashboard
+  GET  /api/clarity?days=3           cached Clarity insights
+  POST /api/clarity/refresh          manual Clarity refresh, quota permitting
   GET  /s/<token>                    a client share link (random, expiring, no login)
 
-The Ahrefs key lives in DATA/settings.json (mode 600). It is never sent back in full.
+Secrets live in DATA/settings.json (mode 600). They are never sent back in full.
 Caddy and Authelia put a login in front of everything except /s/.
 """
 import json
@@ -17,48 +26,26 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
+
+import clarity_api
+import google_api
+import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(HERE, "public")
-SHARES = os.environ.get("SHARES_DIR", os.path.join(HERE, "shares"))
-DATA = os.environ.get("SEO_BOARD_DATA", os.path.join(HERE, "data"))
-SETTINGS = os.path.join(DATA, "settings.json")
 AHREFS_URL = "https://api.ahrefs.com/v3/public/domain-rating-free"
 HOST = os.environ.get("SEO_BOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SEO_BOARD_PORT", "8080"))
 TTL = 6 * 60 * 60
+DEFAULT_BASE = os.environ.get("SEO_BOARD_BASE_URL", "https://seo.tomlowndes.co.uk").rstrip("/")
 
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 KEY_RE = re.compile(r"^[A-Za-z0-9._\-]{16,200}$")
+CLARITY_TOKEN_RE = re.compile(r"^[A-Za-z0-9._\-]{16,2000}$")
+PROJECT_RE = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
+CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{4,200}\.apps\.googleusercontent\.com$")
 cache = {}  # domain -> (timestamp, domain_rating or None)
-
-
-def load_settings():
-    try:
-        with open(SETTINGS, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def ahrefs_key():
-    return (load_settings().get("ahrefs_key") or os.environ.get("AHREFS_API_KEY", "")).strip()
-
-
-def save_ahrefs_key(key):
-    os.makedirs(DATA, exist_ok=True)
-    tmp = SETTINGS + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"ahrefs_key": key}, f)
-    os.replace(tmp, SETTINGS)
-    cache.clear()
-
-
-def settings_status():
-    key = ahrefs_key()
-    return {"ahrefs_key_set": bool(key), "ahrefs_key_hint": key[-4:] if key else None}
 
 
 def fetch_dr(domains):
@@ -68,7 +55,7 @@ def fetch_dr(domains):
         data=body,
         method="POST",
         headers={
-            "Authorization": "Bearer " + ahrefs_key(),
+            "Authorization": "Bearer " + store.ahrefs_key(),
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
@@ -94,12 +81,33 @@ def domain_ratings(domains):
     }
 
 
+def public_base(handler):
+    configured = (os.environ.get("SEO_BOARD_BASE_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    host = (handler.headers.get("X-Forwarded-Host") or handler.headers.get("Host") or "").split(",")[0].strip()
+    if proto not in ("http", "https"):
+        proto = "https" if host.endswith("tomlowndes.co.uk") else "http"
+    if host:
+        return proto + "://" + host
+    return DEFAULT_BASE
+
+
+def redirect_uri(handler):
+    return public_base(handler) + "/api/google/callback"
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=PUBLIC, **kw)
 
     def log_message(self, fmt, *args):
         pass  # Caddy logs requests
+
+    def end_headers(self):
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        super().end_headers()
 
     def send_json(self, code, obj):
         raw = json.dumps(obj).encode()
@@ -110,19 +118,51 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def send_redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def read_json_body(self, limit=16384):
+        if "application/json" not in self.headers.get("Content-Type", ""):
+            self.send_json(415, {"error": {"message": "Send JSON."}})
+            return None
+        try:
+            length = min(int(self.headers.get("Content-Length", "0")), limit)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, TypeError):
+            self.send_json(400, {"error": {"message": "Could not read the request."}})
+            return None
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": {"message": "Could not read the request."}})
+            return None
+        return body
+
+    def api_error(self, err):
+        payload = {"error": {"message": err.message}}
+        if getattr(err, "connected", None) is False:
+            payload["connected"] = False
+        if getattr(err, "status", 500) == 200:
+            return self.send_json(200, {"connected": False, "message": err.message})
+        return self.send_json(err.status, payload)
+
     def serve_share(self, token):
         """Serve a shared report if the token exists, is not expired and is not revoked."""
         def gone():
             body = b"This link has expired or been revoked."
             self.send_response(404)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", token):
             return gone()
+        shares = store.shares_dir()
         try:
-            with open(os.path.join(SHARES, "shares.json"), encoding="utf-8") as f:
+            with open(os.path.join(shares, "shares.json"), encoding="utf-8") as f:
                 entry = json.load(f).get(token)
         except (OSError, ValueError):
             entry = None
@@ -131,29 +171,44 @@ class Handler(SimpleHTTPRequestHandler):
         if datetime.now(timezone.utc) >= datetime.fromisoformat(entry["expires"]):
             return gone()
         try:
-            with open(os.path.join(SHARES, entry["file"]), "rb") as f:
+            with open(os.path.join(shares, entry["file"]), "rb") as f:
                 raw = f.read()
         except OSError:
             return gone()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path.startswith("/s/"):
-            return self.serve_share(url.path[3:])
-        if url.path == "/api/settings":
-            return self.send_json(200, settings_status())
-        if url.path != "/api/dr":
+        path = url.path
+        qs = parse_qs(url.query)
+        if path.startswith("/s/"):
+            return self.serve_share(path[3:])
+        if path == "/api/settings":
+            return self.send_json(200, store.public_settings(redirect_uri(self)))
+        if path == "/api/status":
+            return self.send_json(200, store.source_status())
+        if path == "/api/google/connect":
+            return self.google_connect()
+        if path == "/api/google/callback":
+            return self.google_callback(qs)
+        if path == "/api/google/properties":
+            return self.google_properties()
+        if path == "/api/ga4":
+            return self.live_google("ga4", qs)
+        if path == "/api/gsc":
+            return self.live_google("gsc", qs)
+        if path == "/api/clarity":
+            return self.live_clarity(qs, force=False)
+        if path != "/api/dr":
             return super().do_GET()
-        if not ahrefs_key():
-            return self.send_json(503, {"error": {"message": "No Ahrefs key saved yet. Add one on the Settings page."}})
-        raw = parse_qs(url.query).get("domains", [""])[0]
+        if not store.ahrefs_key():
+            return self.send_json(503, {"error": {"message": "No Ahrefs key saved yet. Ahrefs is optional; add a key in Settings if you want Domain Rating."}})
+        raw = qs.get("domains", [""])[0]
         domains = []
         for d in re.split(r"[,\s]+", raw.lower()):
             d = re.sub(r"^https?://", "", d).replace("www.", "", 1).split("/")[0]
@@ -164,29 +219,149 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             return self.send_json(200, domain_ratings(domains))
         except urllib.error.HTTPError as e:
-            msg = "Ahrefs refused the request (HTTP %d). Check the key and plan on the Settings page." % e.code
+            msg = "Ahrefs refused the request (HTTP %d). Check the key and plan in Settings." % e.code
             return self.send_json(502, {"error": {"message": msg}})
         except Exception:
             return self.send_json(502, {"error": {"message": "Couldn't reach Ahrefs. Try again shortly."}})
 
-    def do_POST(self):
-        if urlparse(self.path).path != "/api/settings":
-            return self.send_json(404, {"error": {"message": "Not found."}})
-        if "application/json" not in self.headers.get("Content-Type", ""):
-            return self.send_json(415, {"error": {"message": "Send the key as JSON."}})
+    def google_connect(self):
         try:
-            length = min(int(self.headers.get("Content-Length", "0")), 4096)
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, TypeError):
-            return self.send_json(400, {"error": {"message": "Could not read the request."}})
-        key = str(body.get("ahrefs_key", "")).strip() if isinstance(body, dict) else ""
-        if not KEY_RE.match(key):
-            return self.send_json(400, {"error": {"message": "That doesn't look like an Ahrefs key."}})
-        save_ahrefs_key(key)
-        return self.send_json(200, settings_status())
+            state = google_api.new_oauth_state()
+            location = google_api.auth_url(redirect_uri(self), state)
+        except google_api.ApiError as e:
+            return self.send_redirect("/settings.html?google=error")
+        return self.send_redirect(location)
+
+    def google_callback(self, qs):
+        if qs.get("error"):
+            return self.send_redirect("/settings.html?google=denied")
+        state = (qs.get("state") or [""])[0]
+        code = (qs.get("code") or [""])[0]
+        if not google_api.consume_oauth_state(state):
+            return self.send_redirect("/settings.html?google=state")
+        if not code:
+            return self.send_redirect("/settings.html?google=error")
+        try:
+            google_api.exchange_code(code, redirect_uri(self))
+        except google_api.ApiError:
+            return self.send_redirect("/settings.html?google=error")
+        return self.send_redirect("/settings.html?google=connected")
+
+    def google_properties(self):
+        if not google_api.google_connected():
+            return self.send_json(200, {"connected": False, "properties": [], "sites": []})
+        try:
+            return self.send_json(200, {
+                "connected": True,
+                "properties": google_api.list_ga4_properties(),
+                "sites": google_api.list_gsc_sites(),
+            })
+        except google_api.ApiError as e:
+            return self.send_json(200, {
+                "connected": e.connected is not False,
+                "properties": [],
+                "sites": [],
+                "message": e.message,
+            })
+
+    def live_google(self, kind, qs):
+        try:
+            range_key = google_api.parse_range((qs.get("range") or ["28d"])[0])
+            data = google_api.ga4_dashboard(range_key) if kind == "ga4" else google_api.gsc_dashboard(range_key)
+            return self.send_json(200, data)
+        except google_api.ApiError as e:
+            return self.api_error(e)
+
+    def live_clarity(self, qs, force):
+        try:
+            days = int((qs.get("days") or ["3"])[0])
+        except ValueError:
+            return self.send_json(400, {"error": {"message": "Clarity days must be 1, 2 or 3."}})
+        try:
+            return self.send_json(200, clarity_api.dashboard(days=days, force=force))
+        except clarity_api.ClarityError as e:
+            if e.status == 429:
+                cached = clarity_api._read_cache()
+                if cached:
+                    info = {
+                        "connected": True,
+                        "cached": True,
+                        "stale": True,
+                        "message": e.message,
+                        "summary": cached.get("summary") or {},
+                        "pages": cached.get("pages") or [],
+                        "fetched_at": cached.get("fetched_at"),
+                        "quota_remaining": clarity_api.remaining(),
+                        "quota_limit": clarity_api.DAILY_LIMIT,
+                    }
+                    return self.send_json(200, info)
+            return self.api_error(e)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/settings":
+            return self.save_settings()
+        if path == "/api/google/disconnect":
+            google_api.disconnect()
+            return self.send_json(200, store.public_settings(redirect_uri(self)))
+        if path == "/api/clarity/refresh":
+            body = self.read_json_body()
+            if body is None:
+                return
+            days = body.get("days", 3)
+            return self.live_clarity({"days": [str(days)]}, force=True)
+        return self.send_json(404, {"error": {"message": "Not found."}})
+
+    def save_settings(self):
+        body = self.read_json_body()
+        if body is None:
+            return
+        updates = {}
+        try:
+            if "ahrefs_key" in body:
+                key = str(body.get("ahrefs_key") or "").strip()
+                if key:
+                    if not KEY_RE.match(key):
+                        return self.send_json(400, {"error": {"message": "That doesn't look like an Ahrefs key."}})
+                    updates["ahrefs_key"] = key
+                    cache.clear()
+            if "google_client_id" in body:
+                cid = str(body.get("google_client_id") or "").strip()
+                if cid:
+                    if not CLIENT_ID_RE.match(cid):
+                        return self.send_json(400, {"error": {"message": "That doesn't look like a Google OAuth client ID."}})
+                    updates["google_client_id"] = cid
+            if "google_client_secret" in body:
+                secret = str(body.get("google_client_secret") or "").strip()
+                if secret:
+                    if len(secret) < 8 or len(secret) > 200:
+                        return self.send_json(400, {"error": {"message": "That doesn't look like a Google client secret."}})
+                    updates["google_client_secret"] = secret
+            if "ga4_property_id" in body:
+                updates["ga4_property_id"] = google_api.normalise_ga4_property(body.get("ga4_property_id"))
+            if "gsc_site_url" in body:
+                raw = str(body.get("gsc_site_url") or "").strip()
+                updates["gsc_site_url"] = google_api.normalise_gsc_site(raw) if raw else ""
+            if "clarity_token" in body:
+                token = str(body.get("clarity_token") or "").strip()
+                if token:
+                    if not CLARITY_TOKEN_RE.match(token):
+                        return self.send_json(400, {"error": {"message": "That doesn't look like a Clarity API token."}})
+                    updates["clarity_token"] = token
+            if "clarity_project_id" in body:
+                pid = str(body.get("clarity_project_id") or "").strip()
+                if pid and not PROJECT_RE.match(pid):
+                    return self.send_json(400, {"error": {"message": "That doesn't look like a Clarity project ID."}})
+                updates["clarity_project_id"] = pid
+        except ValueError as e:
+            return self.send_json(400, {"error": {"message": str(e)}})
+        if updates:
+            store.save_settings(updates)
+        return self.send_json(200, store.public_settings(redirect_uri(self)))
 
 
 if __name__ == "__main__":
+    os.makedirs(store.data_dir(), exist_ok=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SEO board on http://{HOST}:{PORT}")
     srv.serve_forever()

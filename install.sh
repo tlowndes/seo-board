@@ -60,7 +60,7 @@ say "Done"
 echo "1. Check DNS: seo and auth .tomlowndes.co.uk must point at this VM's IP (or use the Cloudflare Tunnel option)."
 echo "2. Open https://seo.tomlowndes.co.uk and log in as tom."
 echo "3. Get the 2FA code: cat authelia/notification.txt"
-echo "4. Click Settings at the top of the board and paste your Ahrefs key."
+echo "4. Open the menu, then Settings, and connect Google, Clarity, and optionally Ahrefs."
 if [ "${NEED_RELOGIN:-0}" = 1 ]; then
   echo "Note: you were just added to the docker group. Log out and back in before using docker without sudo."
 fi

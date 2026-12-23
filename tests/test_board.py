@@ -1,0 +1,262 @@
+"""Lightweight tests for settings redaction, OAuth helpers, parsers, Clarity cache and share links."""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+# Import after tests set env in setUp via reload pattern.
+import clarity_api
+import google_api
+import server
+import store
+
+
+class BoardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = os.path.join(self.tmp.name, "data")
+        self.shares = os.path.join(self.tmp.name, "shares")
+        os.makedirs(self.data)
+        os.makedirs(self.shares)
+        os.environ["SEO_BOARD_DATA"] = self.data
+        os.environ["SHARES_DIR"] = self.shares
+        os.environ.pop("AHREFS_API_KEY", None)
+        os.environ.pop("SEO_BOARD_BASE_URL", None)
+        server.cache.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_settings_redaction(self):
+        store.save_settings({
+            "ahrefs_key": "ahrefs-secret-key-1234",
+            "google_client_id": "abc.apps.googleusercontent.com",
+            "google_client_secret": "google-secret-xyz9",
+            "google_refresh_token": "refresh-token-value",
+            "google_access_token": "access-token-value",
+            "clarity_token": "clarity-token-9876",
+            "clarity_project_id": "proj1234",
+            "ga4_property_id": "442284862",
+        })
+        public = store.public_settings("https://seo.tomlowndes.co.uk/api/google/callback")
+        dumped = json.dumps(public)
+        self.assertNotIn("ahrefs-secret-key-1234", dumped)
+        self.assertNotIn("google-secret-xyz9", dumped)
+        self.assertNotIn("refresh-token-value", dumped)
+        self.assertNotIn("access-token-value", dumped)
+        self.assertNotIn("clarity-token-9876", dumped)
+        self.assertTrue(public["ahrefs_key_set"])
+        self.assertEqual(public["ahrefs_key_hint"], "1234")
+        self.assertEqual(public["google_client_secret_hint"], "xyz9")
+        self.assertEqual(public["clarity_token_hint"], "9876")
+        self.assertTrue(public["google_connected"])
+        self.assertEqual(oct(os.stat(store.settings_path()).st_mode & 0o777), "0o600")
+
+    def test_save_settings_keeps_existing_secrets(self):
+        store.save_settings({"ahrefs_key": "ahrefs-secret-key-1234", "clarity_token": "clarity-token-9876"})
+        store.save_settings({"clarity_project_id": "proj1234", "ahrefs_key": ""})
+        s = store.load_settings()
+        self.assertEqual(s["ahrefs_key"], "ahrefs-secret-key-1234")
+        self.assertEqual(s["clarity_token"], "clarity-token-9876")
+        self.assertEqual(s["clarity_project_id"], "proj1234")
+
+    def test_ga4_and_gsc_normalise(self):
+        self.assertEqual(google_api.normalise_ga4_property("442284862"), "442284862")
+        self.assertEqual(google_api.normalise_ga4_property("properties/442284862"), "442284862")
+        with self.assertRaises(ValueError):
+            google_api.normalise_ga4_property("G-ABCDEF")
+        self.assertEqual(google_api.normalise_gsc_site("sc-domain:TomLowndes.co.uk"), "sc-domain:tomlowndes.co.uk")
+        self.assertEqual(google_api.normalise_gsc_site("tomlowndes.co.uk"), "sc-domain:tomlowndes.co.uk")
+        self.assertEqual(google_api.normalise_gsc_site("https://www.example.co.uk"), "https://www.example.co.uk/")
+
+    def test_oauth_state_single_use_and_expiry(self):
+        state = google_api.new_oauth_state()
+        self.assertTrue(google_api.consume_oauth_state(state))
+        self.assertFalse(google_api.consume_oauth_state(state))
+        expired = "expired-state"
+        store.atomic_write(google_api.states_path(), {expired: time.time() - 5}, 0o600)
+        self.assertFalse(google_api.consume_oauth_state(expired))
+        self.assertFalse(google_api.consume_oauth_state("missing"))
+
+    def test_parse_ga4_and_gsc(self):
+        rows, totals = google_api.parse_ga4_rows({
+            "metricHeaders": [{"name": "sessions"}, {"name": "activeUsers"}],
+            "totals": [{"metricValues": [{"value": "12"}, {"value": "9"}]}],
+            "rows": [],
+        })
+        self.assertEqual(totals["sessions"], 12)
+        self.assertEqual(totals["activeUsers"], 9)
+        daily, _ = google_api.parse_ga4_rows({
+            "dimensionHeaders": [{"name": "date"}],
+            "metricHeaders": [{"name": "sessions"}],
+            "rows": [{"dimensionValues": [{"value": "20261201"}], "metricValues": [{"value": "4"}]}],
+        })
+        self.assertEqual(daily[0]["date"], "20261201")
+        self.assertEqual(google_api._ga4_date("20261201"), "2026-12-01")
+        gsc = google_api.parse_gsc_rows({
+            "rows": [{"keys": ["bakery near me"], "clicks": 4, "impressions": 40, "ctr": 0.1, "position": 3.2}]
+        })
+        self.assertEqual(gsc[0]["keys"][0], "bakery near me")
+        self.assertEqual(gsc[0]["clicks"], 4)
+
+    def test_clarity_parse_cache_and_quota(self):
+        store.save_settings({"clarity_token": "clarity-token-9876", "clarity_project_id": "proj1234"})
+        payload = [
+            {"metricName": "Traffic", "information": [{
+                "totalSessionCount": "10", "totalBotSessionCount": "2", "distinctUserCount": "7",
+                "pagesPerSessionPercentage": 1.5,
+            }]},
+            {"metricName": "ScrollDepth", "information": [{"averageScrollDepth": 64}]},
+            {"metricName": "RageClickCount", "information": [{
+                "sessionsCount": "10", "sessionsWithMetricPercentage": 5, "subTotal": "1",
+            }]},
+            {"metricName": "DeadClickCount", "information": [{
+                "sessionsCount": "10", "sessionsWithMetricPercentage": 8, "subTotal": "2",
+            }]},
+            {"metricName": "QuickbackClick", "information": [{
+                "sessionsCount": "10", "sessionsWithMetricPercentage": 1, "subTotal": "1",
+            }]},
+            {"metricName": "ExcessiveScroll", "information": [{
+                "sessionsCount": "10", "sessionsWithMetricPercentage": 0, "subTotal": "0",
+            }]},
+        ]
+        parsed = clarity_api.parse_clarity(payload)
+        self.assertEqual(parsed["metrics"]["sessions"], 10)
+        self.assertEqual(parsed["metrics"]["human_sessions"], 8)
+        self.assertEqual(parsed["metrics"]["scroll_depth"], 64)
+        self.assertEqual(parsed["metrics"]["rage_clicks"]["percent"], 5)
+
+        calls = {"n": 0}
+
+        def fake_fetch(token, days, dimension=None):
+            calls["n"] += 1
+            if dimension == "URL":
+                return [{
+                    "metricName": "Traffic",
+                    "information": [{
+                        "totalSessionCount": "4", "totalBotSessionCount": "0",
+                        "distinctUserCount": "3", "Url": "https://example.co.uk/",
+                    }],
+                }]
+            return payload
+
+        with mock.patch.object(clarity_api, "_fetch", side_effect=fake_fetch):
+            first = clarity_api.dashboard(days=3)
+            second = clarity_api.dashboard(days=3)
+        self.assertEqual(calls["n"], 2)
+        self.assertFalse(first["cached"])
+        self.assertTrue(second["cached"])
+        self.assertEqual(second["pages"][0]["url"], "https://example.co.uk/")
+        self.assertTrue(os.path.exists(clarity_api.cache_path()))
+
+        # Cap at 10 requests per UTC day. Cache is ignored on force, so further calls must stop.
+        store.atomic_write(clarity_api.quota_path(), {"date": clarity_api._today(), "count": 10}, 0o600)
+        with mock.patch.object(clarity_api, "_fetch", side_effect=fake_fetch):
+            cached = clarity_api.dashboard(days=3, force=True)
+        self.assertTrue(cached["cached"])
+        self.assertEqual(calls["n"], 2)
+        os.remove(clarity_api.cache_path())
+        with mock.patch.object(clarity_api, "_fetch", side_effect=fake_fetch):
+            with self.assertRaises(clarity_api.ClarityError) as ctx:
+                clarity_api.dashboard(days=3, force=True)
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertEqual(calls["n"], 2)
+
+
+class ShareAndHttpTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.data = os.path.join(cls.tmp.name, "data")
+        cls.shares = os.path.join(cls.tmp.name, "shares")
+        os.makedirs(cls.data)
+        os.makedirs(cls.shares)
+        os.environ["SEO_BOARD_DATA"] = cls.data
+        os.environ["SHARES_DIR"] = cls.shares
+        token = "a" * 24
+        html_name = token + ".html"
+        with open(os.path.join(cls.shares, html_name), "w", encoding="utf-8") as f:
+            f.write("<html><body>shared report</body></html>")
+        expires = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        with open(os.path.join(cls.shares, "shares.json"), "w", encoding="utf-8") as f:
+            json.dump({token: {"file": html_name, "expires": expires, "label": "Client"}}, f)
+        cls.token = token
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.tmp.cleanup()
+
+    def get(self, path):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", path)
+        res = conn.getresponse()
+        body = res.read()
+        headers = {k.lower(): v for k, v in res.getheaders()}
+        conn.close()
+        return res.status, headers, body
+
+    def post(self, path, obj):
+        raw = json.dumps(obj).encode()
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", path, body=raw, headers={"Content-Type": "application/json", "Content-Length": str(len(raw))})
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, body
+
+    def test_share_route(self):
+        status, headers, body = self.get("/s/" + self.token)
+        self.assertEqual(status, 200)
+        self.assertIn(b"shared report", body)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+        self.assertIn("noindex", headers.get("x-robots-tag", ""))
+        status, _, body = self.get("/s/short")
+        self.assertEqual(status, 404)
+        status, _, body = self.get("/s/" + "b" * 24)
+        self.assertEqual(status, 404)
+        self.assertIn(b"expired or been revoked", body)
+
+    def test_settings_http_redacts_and_pages_exist(self):
+        status, body = self.post("/api/settings", {
+            "google_client_id": "demo.apps.googleusercontent.com",
+            "google_client_secret": "super-secret-value",
+            "ga4_property_id": "properties/442284862",
+            "gsc_site_url": "sc-domain:example.co.uk",
+        })
+        self.assertEqual(status, 200, body.decode())
+        data = json.loads(body)
+        dumped = json.dumps(data)
+        self.assertNotIn("super-secret-value", dumped)
+        self.assertEqual(data["ga4_property_id"], "442284862")
+        status, body = self.post("/api/settings", {"clarity_token": "clarity-token-9876", "clarity_project_id": "proj1234"})
+        self.assertEqual(status, 200, body.decode())
+        self.assertNotIn("clarity-token-9876", body.decode())
+        store.clear_keys("clarity_token")
+        self.assertTrue(data["google_redirect_uri"].endswith("/api/google/callback"))
+        for path in ("/", "/index.html", "/traffic.html", "/search.html", "/clarity.html", "/settings.html", "/tools.html"):
+            status, headers, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(b"noindex,nofollow", body)
+        status, _, body = self.get("/api/ga4?range=28d")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertFalse(payload["connected"])
+        self.assertNotIn("super-secret-value", body.decode())
+        status, _, body = self.get("/api/clarity?days=3")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["connected"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+# ZimaOS overlay: do not bind host ports 80/443 (nginx-proxy-manager already uses them).
+# Use with the tunnel Caddyfile:
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml -f docker-compose.zimaos.yml up -d --build
+# Point cloudflared at Caddy on this compose network, service caddy, port 80.
+services:
+  caddy:
+    ports: !reset []
+    expose:
+      - "80"
+
+networks:
+  default:
+    name: seo-board
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
