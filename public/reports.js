@@ -66,9 +66,7 @@ function renderItem(row) {
   const title = document.createElement("h3");
   title.textContent = row.label || row.name;
   const detail = document.createElement("p");
-  const bits = [fmtSize(row.size_bytes), fmtWhen(row.modified_at)];
-  if (!row.is_monthly_pack) bits.unshift(row.name);
-  detail.textContent = bits.join(" · ");
+  detail.textContent = fmtSize(row.size_bytes) + " · " + fmtWhen(row.modified_at);
   meta.append(title, detail);
   const actions = document.createElement("div");
   actions.className = "report-actions";
@@ -107,7 +105,7 @@ function render(data) {
     heading.textContent = "Monthly report pack · " + fmtPackDate(pack.date);
     const cap = document.createElement("p");
     cap.className = "cap";
-    cap.textContent = "Combined, SEO, social media and Google Business Profile files for this date.";
+    cap.textContent = "Open or download each file in this pack.";
     const list = document.createElement("div");
     list.className = "report-list";
     list.append(...(pack.reports || []).map(renderItem));

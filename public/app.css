@@ -155,7 +155,7 @@ details>summary{cursor:pointer;font-weight:600}
 .report-item{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
 .report-item:first-child{border-top:0;padding-top:0}
 .report-meta{min-width:0;flex:1 1 180px}
-.report-meta h3{margin:0;font-size:15px;font-weight:600}
+.report-meta h3{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
 .report-meta p{margin:4px 0 0;font-size:13px;color:var(--muted)}
 .report-actions{display:flex;gap:8px;flex-wrap:wrap;flex:0 0 auto}
 .report-actions .btn,.report-actions button{min-width:7.5rem}
