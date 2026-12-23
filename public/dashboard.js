@@ -2,15 +2,18 @@
 const B = window.Board, $ = B.qs;
 const CATALOGUE = [
   ["status", "Connection status", "GA4, Search Console, Clarity and Ahrefs."],
-  ["search_kpis", "Search KPIs", "Clicks, impressions, CTR and average position."],
-  ["traffic_kpis", "Traffic KPIs", "Active users, sessions, views and engagement."],
-  ["clarity_summary", "Clarity summary", "Sessions, scroll depth, friction and daily quota."],
-  ["search_queries", "Top search queries", "Search Console queries by clicks."],
-  ["search_pages", "Top search pages", "Search Console pages by clicks."],
+  ["search_kpis", "Search KPIs", "Clicks, impressions, CTR and average position, with trend lines."],
+  ["traffic_kpis", "Traffic KPIs", "Active users, sessions, views and engagement, with trend lines."],
+  ["clarity_summary", "Clarity summary", "Sessions, scroll depth, friction, JavaScript errors and daily quota."],
+  ["trend_chart", "Trend chart", "Clicks and impressions, or clicks overlaid with GA4 sessions."],
+  ["ranking_bands", "Ranking bands", "Search Console queries grouped by average position."],
+  ["search_queries", "Top search queries", "Search Console queries as ranked bars."],
+  ["search_pages", "Top search pages", "Search Console pages as ranked bars."],
   ["search_chart", "Daily search clicks", "Search Console clicks over the selected range."],
   ["traffic_channels", "Traffic channels", "GA4 sessions by default channel group."],
-  ["traffic_pages", "Top traffic pages", "GA4 pages by views."],
+  ["traffic_pages", "Top traffic pages", "GA4 pages as ranked bars."],
   ["traffic_chart", "Daily sessions", "GA4 sessions over the selected range."],
+  ["device_split", "Device split", "Mobile, desktop and tablet from Search Console and GA4."],
   ["clarity_pages", "Clarity pages", "Top Clarity URLs and a heatmap link."],
   ["quick_links", "Quick links", "Jump to board pages and live Google or Clarity tools."],
   ["notes", "Notes", "A saved SEO scratchpad. One notes widget."],
@@ -21,13 +24,19 @@ const DEFAULT_LAYOUT = {
     {id: "status", type: "status", size: "full"},
     {id: "search_kpis", type: "search_kpis", size: "full"},
     {id: "traffic_kpis", type: "traffic_kpis", size: "half"},
-    {id: "clarity_summary", type: "clarity_summary", size: "half"},
-    {id: "search_chart", type: "search_chart", size: "half"},
-    {id: "traffic_chart", type: "traffic_chart", size: "half"},
+    {id: "device_split", type: "device_split", size: "half"},
+    {id: "trend_chart", type: "trend_chart", size: "full"},
+    {id: "ranking_bands", type: "ranking_bands", size: "half"},
+    {id: "traffic_channels", type: "traffic_channels", size: "half"},
+    {id: "search_queries", type: "search_queries", size: "full"},
+    {id: "search_pages", type: "search_pages", size: "half"},
+    {id: "traffic_pages", type: "traffic_pages", size: "half"},
+    {id: "clarity_summary", type: "clarity_summary", size: "full"},
     {id: "ahrefs", type: "ahrefs", size: "full"},
     {id: "quick_links", type: "quick_links", size: "full"},
   ],
 };
+const FULL_TYPES = new Set(["status", "search_kpis", "trend_chart", "search_queries", "clarity_summary", "quick_links", "notes", "ahrefs"]);
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const cleanDomain = (s) => s.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[\/?#].*$/, "");
 
@@ -36,6 +45,10 @@ let STATUS = null, GA4 = null, GSC = null, CLARITY = null, DR = [];
 let editing = false;
 let saveTimer = 0;
 let drag = null;
+let TREND_MODE = "clicks_impressions";
+let QUERY_MODE = "top";
+let PAGE_MODE = "top";
+let TRAFFIC_PAGE_MODE = "top";
 
 function catalogueItem(type) {
   return CATALOGUE.find((row) => row[0] === type);
@@ -65,15 +78,53 @@ function link(href, text, extra) {
 function safeClarityUrl(url) {
   return typeof url === "string" && url.startsWith("https://clarity.microsoft.com/") ? url : "";
 }
-function kpiBlock(label, value, sub) {
-  const card = el("div", "kpi-cell");
-  card.append(el("div", "kl", label), el("div", "kv", value), el("div", "sub", sub || ""));
+function changePill(cur, prev, goodWhenUp) {
+  const pill = el("span", "delta");
+  const chg = B.chg(cur, prev);
+  if (chg == null) {
+    pill.classList.add("neutral");
+    pill.textContent = "No earlier period";
+    return pill;
+  }
+  const up = chg > 0;
+  pill.textContent = (up ? "▲ " : chg < 0 ? "▼ " : "") + Math.abs(chg).toLocaleString("en-GB", {maximumFractionDigits: 1}) + "% vs previous period";
+  if (chg !== 0) pill.classList.add((up === goodWhenUp) ? "good" : "bad");
+  else pill.classList.add("neutral");
+  return pill;
+}
+function kpiTile(label, value, cur, prev, goodWhenUp, series, seriesKey) {
+  const card = el("div", "kpi-tile");
+  card.append(el("div", "kl", label), el("div", "kv", value), changePill(cur, prev, goodWhenUp));
+  const spark = el("div", "spark");
+  card.append(spark);
+  if (series && series.length) Charts.sparkline(spark, series.map((r) => r[seriesKey]), label + " trend");
   return card;
 }
-function changeLine(cur, prev, goodWhenUp) {
-  const sub = el("div", "sub");
-  B.setChange(sub, B.chg(cur, prev), goodWhenUp);
-  return sub;
+function toggleRow(options, current, onPick) {
+  const row = el("div", "range");
+  options.forEach(([id, label]) => {
+    const btn = el("button", "ghost", label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", id === current ? "true" : "false");
+    btn.addEventListener("click", () => onPick(id));
+    row.append(btn);
+  });
+  return row;
+}
+function compareRows(current, previous, keyName, metric) {
+  const prevMap = new Map((previous || []).map((r) => [r[keyName], r]));
+  return (current || []).map((r) => {
+    const prev = prevMap.get(r[keyName]);
+    const now = Number(r[metric] || 0);
+    const before = prev ? Number(prev[metric] || 0) : null;
+    return {...r, delta: before == null ? null : now - before};
+  });
+}
+function rankedRows(rows, mode, metric) {
+  const list = rows.slice();
+  if (mode === "rising") return list.filter((r) => r.delta != null && r.delta > 0).sort((a, b) => b.delta - a.delta);
+  if (mode === "falling") return list.filter((r) => r.delta != null && r.delta < 0).sort((a, b) => a.delta - b.delta);
+  return list.sort((a, b) => Number(b[metric] || 0) - Number(a[metric] || 0));
 }
 function disconnected(card, text) {
   B.empty(card, text || "Connect in Settings.", "settings.html");
@@ -130,22 +181,14 @@ function renderSearchKpis(body) {
     disconnected(body, GSC && GSC.message ? GSC.message : "Search Console is not connected yet.");
     return;
   }
+  const daily = GSC.daily || [];
   const grid = el("div", "kpi-mini");
-  const clicks = kpiBlock("Clicks", B.fmt(GSC.kpis.clicks), "");
-  clicks.append(changeLine(GSC.kpis.clicks, GSC.previous && GSC.previous.clicks, true));
-  const impr = kpiBlock("Impressions", B.fmt(GSC.kpis.impressions), "");
-  impr.append(changeLine(GSC.kpis.impressions, GSC.previous && GSC.previous.impressions, true));
-  const ctr = kpiBlock("Average CTR", B.pct(GSC.kpis.ctr), "");
-  ctr.append(changeLine(GSC.kpis.ctr, GSC.previous && GSC.previous.ctr, true));
-  const pos = kpiBlock("Average position", GSC.kpis.position == null ? "—" : String(GSC.kpis.position), "Lower is better");
-  const posChg = GSC.kpis.position == null || !GSC.previous || GSC.previous.position == null
-    ? null
-    : Math.round((GSC.kpis.position - GSC.previous.position) * 10) / 10;
-  const posSub = el("div", "sub");
-  posSub.textContent = posChg == null ? "no earlier period" : ((posChg > 0 ? "+" : "") + posChg + " places");
-  if (posChg) posSub.classList.add(posChg < 0 ? "good" : "bad");
-  pos.append(posSub);
-  grid.append(clicks, impr, ctr, pos);
+  grid.append(
+    kpiTile("Clicks", B.fmt(GSC.kpis.clicks), GSC.kpis.clicks, GSC.previous && GSC.previous.clicks, true, daily, "clicks"),
+    kpiTile("Impressions", B.fmt(GSC.kpis.impressions), GSC.kpis.impressions, GSC.previous && GSC.previous.impressions, true, daily, "impressions"),
+    kpiTile("Average CTR", B.pct(GSC.kpis.ctr), GSC.kpis.ctr, GSC.previous && GSC.previous.ctr, true, daily, "ctr"),
+    kpiTile("Average position", GSC.kpis.position == null ? "—" : String(GSC.kpis.position), GSC.kpis.position, GSC.previous && GSC.previous.position, false, daily, "position"),
+  );
   body.append(grid);
   body.append(el("p", "src", (GSC.start || "") + " to " + (GSC.end || "") + " · Search Console"));
 }
@@ -155,14 +198,14 @@ function renderTrafficKpis(body) {
     disconnected(body, GA4 && GA4.message ? GA4.message : "GA4 is not connected yet.");
     return;
   }
+  const daily = GA4.daily || [];
   const grid = el("div", "kpi-mini");
-  const users = kpiBlock("Active users", B.fmt(GA4.kpis.active_users), "");
-  users.append(changeLine(GA4.kpis.active_users, GA4.previous && GA4.previous.active_users, true));
-  const sess = kpiBlock("Sessions", B.fmt(GA4.kpis.sessions), "");
-  sess.append(changeLine(GA4.kpis.sessions, GA4.previous && GA4.previous.sessions, true));
-  const views = kpiBlock("Views", B.fmt(GA4.kpis.views), "");
-  views.append(changeLine(GA4.kpis.views, GA4.previous && GA4.previous.views, true));
-  grid.append(users, sess, views, kpiBlock("Engagement rate", B.pct(GA4.kpis.engagement_rate), "Engaged sessions"));
+  grid.append(
+    kpiTile("Active users", B.fmt(GA4.kpis.active_users), GA4.kpis.active_users, GA4.previous && GA4.previous.active_users, true, daily, "active_users"),
+    kpiTile("Sessions", B.fmt(GA4.kpis.sessions), GA4.kpis.sessions, GA4.previous && GA4.previous.sessions, true, daily, "sessions"),
+    kpiTile("Views", B.fmt(GA4.kpis.views), GA4.kpis.views, GA4.previous && GA4.previous.views, true, daily, "views"),
+    kpiTile("Engagement rate", B.pct(GA4.kpis.engagement_rate), GA4.kpis.engagement_rate, GA4.previous && GA4.previous.engagement_rate, true, daily, "sessions"),
+  );
   body.append(grid);
   body.append(el("p", "src", (GA4.start || "") + " to " + (GA4.end || "") + " · GA4"));
 }
@@ -170,49 +213,78 @@ function renderTrafficKpis(body) {
 function pctOrDash(block) {
   return block && block.percent != null ? B.pct(block.percent) : "—";
 }
+function frictionPct(block) {
+  return block && block.percent != null ? Number(block.percent) : 0;
+}
 function renderClaritySummary(body) {
   if (!CLARITY || !CLARITY.connected) {
     disconnected(body, "Microsoft Clarity is not connected yet.");
     return;
   }
   const s = CLARITY.summary || {};
-  const grid = el("div", "kpi-mini");
-  grid.append(
-    kpiBlock("Sessions", B.fmt(s.human_sessions ?? s.sessions), "Last " + (CLARITY.days || 3) + " days"),
-    kpiBlock("Scroll depth", s.scroll_depth == null ? "—" : B.pct(s.scroll_depth), "Average"),
-    kpiBlock("Dead clicks", pctOrDash(s.dead_clicks), "Share of sessions"),
-    kpiBlock("Rage clicks", pctOrDash(s.rage_clicks), "Share of sessions"),
-    kpiBlock("Quickbacks", pctOrDash(s.quickbacks), "Share of sessions"),
-    kpiBlock("Excessive scrolling", pctOrDash(s.excessive_scroll), "Share of sessions"),
-  );
-  body.append(grid);
+  const sessions = s.human_sessions ?? s.sessions ?? 0;
+  const zero = !sessions;
+  body.append(el("p", "src", B.fmt(sessions) + " sessions in the last " + (CLARITY.days || 3) + " days."));
+  if (zero) body.append(el("p", "muted", "Clarity recorded 0 sessions in this export. The bars stay at zero rather than inventing figures."));
+  const heat = safeClarityUrl(CLARITY.heatmaps_url);
+  if (heat) {
+    const p = el("p", "src");
+    const a = link(heat, "Open Clarity heatmaps");
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    p.append(a);
+    body.append(p);
+  }
+  const chart = el("div", "chart");
+  body.append(chart);
+  Charts.healthBars(chart, [
+    {label: "Scroll depth", value: s.scroll_depth == null ? (zero ? 0 : null) : Number(s.scroll_depth), tone: ""},
+    {label: "Rage clicks", value: frictionPct(s.rage_clicks), tone: "bad"},
+    {label: "Dead clicks", value: frictionPct(s.dead_clicks), tone: "bad"},
+    {label: "Quick backs", value: frictionPct(s.quickbacks), tone: "warn"},
+    {label: "JavaScript errors", value: frictionPct(s.js_errors), tone: "warn"},
+  ], {label: "Clarity UX health"});
   body.append(el("p", "src", (CLARITY.quota_remaining ?? "—") + " of " + (CLARITY.quota_limit || 10) + " Clarity API requests remain today (UTC)."));
 }
 
-function renderSearchQueries(body) {
+function gscList(body, kind) {
   if (!GSC || !GSC.connected) {
     disconnected(body, "Search Console is not connected yet.");
     return;
   }
-  body.append(tableWrap(
-    ["Query", "Clicks", "Impr.", "CTR", "Pos."],
-    GSC.queries || [],
-    "No queries in this period.",
-    (r) => gscRow(r, "query"),
+  const keyName = kind === "query" ? "query" : "page";
+  const mode = kind === "query" ? QUERY_MODE : PAGE_MODE;
+  const current = compareRows(GSC[kind === "query" ? "queries" : "pages"] || [], GSC[kind === "query" ? "previous_queries" : "previous_pages"] || [], keyName, "clicks");
+  const hasPrev = (GSC[kind === "query" ? "previous_queries" : "previous_pages"] || []).length > 0;
+  body.append(toggleRow(
+    [["top", "Top"], ["rising", "Rising"], ["falling", "Falling"]],
+    mode,
+    (id) => {
+      if (kind === "query") QUERY_MODE = id;
+      else PAGE_MODE = id;
+      render();
+    },
   ));
-}
-function renderSearchPages(body) {
-  if (!GSC || !GSC.connected) {
-    disconnected(body, "Search Console is not connected yet.");
+  if ((mode === "rising" || mode === "falling") && !hasPrev) {
+    body.append(el("p", "muted", "Previous-period comparison is not available for this range yet."));
     return;
   }
-  body.append(tableWrap(
-    ["Page", "Clicks", "Impr.", "CTR", "Pos."],
-    GSC.pages || [],
-    "No pages in this period.",
-    (r) => gscRow(r, "page"),
-  ));
+  const rule = GSC.low_ctr_rule || {impressions_min: 20, ctr_below_percent: 2};
+  body.append(el("p", "cap", "Low CTR marks rows with at least " + rule.impressions_min + " impressions and CTR under " + rule.ctr_below_percent + "%."));
+  const rows = rankedRows(current, mode, "clicks").slice(0, 10);
+  const chart = el("div", "chart");
+  body.append(chart);
+  Charts.hBars(chart, rows, {
+    empty: mode === "top" ? "No rows in this period." : "No " + mode + " rows against the previous period.",
+    label: kind === "query" ? "Top search queries" : "Top search pages",
+    name: (r) => r[keyName],
+    value: (r) => r.clicks,
+    meta: (r) => B.fmt(r.clicks) + " clicks · " + B.pct(r.ctr) + " · pos " + (r.position == null ? "—" : r.position),
+    badge: (r) => (r.low_ctr ? "Low CTR" : ""),
+  });
 }
+function renderSearchQueries(body) { gscList(body, "query"); }
+function renderSearchPages(body) { gscList(body, "page"); }
 function renderSearchChart(body) {
   const chart = el("div", "chart");
   body.append(chart);
@@ -220,7 +292,67 @@ function renderSearchChart(body) {
     B.empty(chart, "Search Console is not connected yet.", "settings.html");
     return;
   }
-  B.lineChart(chart, GSC.daily || [], "clicks", "Daily search clicks");
+  Charts.lineChart(chart, {current: GSC.daily || [], previous: GSC.previous_daily || []}, {
+    leftKey: "clicks", leftLabel: "Clicks", area: true, label: "Daily search clicks", empty: "No daily rows for this period.",
+  });
+}
+function renderTrendChart(body) {
+  body.append(toggleRow(
+    [["clicks_impressions", "Clicks & Impressions"], ["clicks_sessions", "Clicks & Sessions"]],
+    TREND_MODE,
+    (id) => { TREND_MODE = id; render(); },
+  ));
+  const chart = el("div", "chart");
+  body.append(chart);
+  if (TREND_MODE === "clicks_sessions") {
+    if ((!GSC || !GSC.connected) && (!GA4 || !GA4.connected)) {
+      B.empty(chart, "Search Console and GA4 are not connected yet.", "settings.html");
+      return;
+    }
+    const gscDays = (GSC && GSC.connected && GSC.daily) || [];
+    const ga4Map = new Map(((GA4 && GA4.connected && GA4.daily) || []).map((r) => [r.date, r]));
+    const dates = [...new Set(gscDays.map((r) => r.date).concat([...ga4Map.keys()]))].sort();
+    const current = dates.map((date) => ({
+      date,
+      clicks: (gscDays.find((r) => r.date === date) || {}).clicks || 0,
+      sessions: (ga4Map.get(date) || {}).sessions || 0,
+    }));
+    const prevGsc = new Map(((GSC && GSC.previous_daily) || []).map((r, i) => [i, r]));
+    const previous = current.map((_, i) => ({
+      date: (GSC && GSC.previous_daily && GSC.previous_daily[i] && GSC.previous_daily[i].date) || "",
+      clicks: (prevGsc.get(i) || {}).clicks || 0,
+      sessions: ((GA4 && GA4.previous_daily && GA4.previous_daily[i]) || {}).sessions || 0,
+    }));
+    Charts.lineChart(chart, {current, previous: previous.some((r) => r.clicks || r.sessions) ? previous : []}, {
+      leftKey: "clicks", rightKey: "sessions", leftLabel: "Clicks", rightLabel: "Sessions",
+      label: "Search clicks and GA4 sessions", empty: "No daily rows for this period.",
+    });
+    return;
+  }
+  if (!GSC || !GSC.connected) {
+    B.empty(chart, "Search Console is not connected yet.", "settings.html");
+    return;
+  }
+  Charts.lineChart(chart, {current: GSC.daily || [], previous: GSC.previous_daily || []}, {
+    leftKey: "clicks", rightKey: "impressions", leftLabel: "Clicks", rightLabel: "Impressions",
+    area: true, label: "Search clicks and impressions", empty: "No daily rows for this period.",
+  });
+}
+function renderRankingBands(body) {
+  if (!GSC || !GSC.connected) {
+    disconnected(body, "Search Console is not connected yet.");
+    return;
+  }
+  const chart = el("div", "chart");
+  body.append(chart);
+  Charts.vBars(chart, GSC.position_bands || [], {
+    empty: "No query positions in this period.",
+    label: "Queries by ranking band",
+    name: (r) => r.label,
+    value: (r) => r.queries,
+    fmt: (v) => B.fmt(v),
+  });
+  body.append(el("p", "cap", "Pos 11–20 is striking distance. Counts are queries returned for this period, not estimated."));
 }
 function renderTrafficChart(body) {
   const chart = el("div", "chart");
@@ -229,7 +361,9 @@ function renderTrafficChart(body) {
     B.empty(chart, "GA4 is not connected yet.", "settings.html");
     return;
   }
-  B.lineChart(chart, GA4.daily || [], "sessions", "Daily GA4 sessions");
+  Charts.lineChart(chart, {current: GA4.daily || [], previous: GA4.previous_daily || []}, {
+    leftKey: "sessions", leftLabel: "Sessions", area: true, label: "Daily GA4 sessions", empty: "No daily rows for this period.",
+  });
 }
 function renderTrafficChannels(body) {
   if (!GA4 || !GA4.connected) {
@@ -238,13 +372,13 @@ function renderTrafficChannels(body) {
   }
   const chart = el("div", "chart");
   body.append(chart);
-  B.hbars(chart, GA4.channels || [], {
+  Charts.donut(chart, GA4.channels || [], {
     empty: "No channel rows for this period.",
-    label: (d) => d.channel,
+    label: "Sessions by channel",
+    name: (d) => d.channel || "Unassigned",
     value: (d) => d.sessions,
     fmt: B.fmt,
-    hi: (d) => /organic search/i.test(d.channel),
-    aria: "Bar chart of sessions by channel",
+    centre: "Sessions",
   });
 }
 function renderTrafficPages(body) {
@@ -252,16 +386,59 @@ function renderTrafficPages(body) {
     disconnected(body, "GA4 is not connected yet.");
     return;
   }
-  body.append(tableWrap(
-    ["Page", "Views", "Users", "Sessions"],
-    GA4.pages || [],
-    "No pages in this period.",
-    (row) => {
-      const tr = document.createElement("tr");
-      tr.append(B.td(row.path || row.title, "t"), B.td(B.fmt(row.views), "n"), B.td(B.fmt(row.users), "n"), B.td(B.fmt(row.sessions), "n"));
-      return tr;
-    },
+  const current = compareRows(GA4.pages || [], GA4.previous_pages || [], "path", "views");
+  const hasPrev = (GA4.previous_pages || []).length > 0;
+  body.append(toggleRow(
+    [["top", "Top"], ["rising", "Rising"], ["falling", "Falling"]],
+    TRAFFIC_PAGE_MODE,
+    (id) => { TRAFFIC_PAGE_MODE = id; render(); },
   ));
+  if ((TRAFFIC_PAGE_MODE === "rising" || TRAFFIC_PAGE_MODE === "falling") && !hasPrev) {
+    body.append(el("p", "muted", "Previous-period comparison is not available for this range yet."));
+    return;
+  }
+  const rows = rankedRows(current, TRAFFIC_PAGE_MODE, "views").slice(0, 10);
+  const chart = el("div", "chart");
+  body.append(chart);
+  Charts.hBars(chart, rows, {
+    empty: TRAFFIC_PAGE_MODE === "top" ? "No pages in this period." : "No " + TRAFFIC_PAGE_MODE + " pages against the previous period.",
+    label: "Top traffic pages",
+    name: (r) => r.path || r.title,
+    value: (r) => r.views,
+    meta: (r) => B.fmt(r.views) + " views · " + B.fmt(r.sessions) + " sessions",
+  });
+}
+function renderDeviceSplit(body) {
+  const gscReady = GSC && GSC.connected;
+  const ga4Ready = GA4 && GA4.connected;
+  if (!gscReady && !ga4Ready) {
+    disconnected(body, "Connect Search Console or GA4 in Settings to see device split.");
+    return;
+  }
+  const devices = ["Mobile", "Desktop", "Tablet"];
+  const gscMap = new Map(((GSC && GSC.devices) || []).map((r) => [r.device, r]));
+  const ga4Map = new Map(((GA4 && GA4.devices) || []).map((r) => [r.device, r]));
+  const rows = devices.map((device) => ({
+    device,
+    clicks: (gscMap.get(device) || {}).clicks || 0,
+    ctr: (gscMap.get(device) || {}).ctr,
+    sessions: (ga4Map.get(device) || {}).sessions || 0,
+  }));
+  if (gscReady) {
+    body.append(el("p", "cap", "Search Console clicks"));
+    const gscChart = el("div", "chart");
+    body.append(gscChart);
+    Charts.deviceBars(gscChart, rows, {empty: "No Search Console device rows.", label: "Search clicks by device", value: (r) => r.clicks, fmt: B.fmt});
+    body.append(el("p", "src", rows.map((r) => r.device + " CTR " + B.pct(r.ctr)).join(" · ")));
+  }
+  if (ga4Ready) {
+    body.append(el("p", "cap", "GA4 sessions"));
+    const ga4Chart = el("div", "chart");
+    body.append(ga4Chart);
+    Charts.deviceBars(ga4Chart, rows, {empty: "No GA4 device rows.", label: "GA4 sessions by device", value: (r) => r.sessions, fmt: B.fmt});
+  }
+  if (gscReady && !(GSC.devices || []).length) body.append(el("p", "muted", "Search Console device split is unavailable for this period."));
+  if (ga4Ready && !(GA4.devices || []).length) body.append(el("p", "muted", "GA4 device split is unavailable for this period."));
 }
 function renderClarityPages(body) {
   if (!CLARITY || !CLARITY.connected) {
@@ -361,9 +538,12 @@ function renderAhrefs(body) {
   chart.hidden = DR.length === 0;
   form.append(siteLab, compLab, btn, err, chart);
   if (DR.length) {
-    B.hbars(chart, DR, {
-      empty: "Ahrefs returned no domains.", max: 100, label: (d) => d.label, value: (d) => d.value,
-      fmt: (v) => String(v), hi: (d, i) => i === 0, aria: "Bar chart of Domain Rating for your site and competitors",
+    Charts.hBars(chart, DR, {
+      empty: "Ahrefs returned no domains.",
+      label: "Domain Rating for your site and competitors",
+      name: (d) => d.label,
+      value: (d) => d.value == null ? 0 : d.value,
+      meta: (d) => d.value == null ? "n/a" : String(d.value),
     });
   }
   form.addEventListener("submit", async (e) => {
@@ -402,9 +582,12 @@ const RENDER = {
   search_queries: renderSearchQueries,
   search_pages: renderSearchPages,
   search_chart: renderSearchChart,
+  trend_chart: renderTrendChart,
+  ranking_bands: renderRankingBands,
   traffic_channels: renderTrafficChannels,
   traffic_pages: renderTrafficPages,
   traffic_chart: renderTrafficChart,
+  device_split: renderDeviceSplit,
   clarity_pages: renderClarityPages,
   quick_links: renderQuickLinks,
   notes: renderNotes,
@@ -501,7 +684,7 @@ function fillAddList() {
     btn.disabled = used.has(type);
     btn.addEventListener("click", () => {
       if (usedTypes().has(type)) return;
-      const widget = {id: type, type, size: type === "status" || type === "quick_links" || type === "notes" || type === "ahrefs" ? "full" : "half"};
+      const widget = {id: type, type, size: FULL_TYPES.has(type) ? "full" : "half"};
       if (type === "notes") widget.text = "";
       LAYOUT.widgets.push(widget);
       render();
@@ -638,8 +821,11 @@ async function loadLayout() {
   try {
     const r = await fetch("api/dashboard/layout", {cache: "no-store"});
     const body = await r.json();
-    if (r.ok && body && Array.isArray(body.widgets)) LAYOUT = body;
-    else LAYOUT = structuredClone(DEFAULT_LAYOUT);
+    if (r.ok && body && Array.isArray(body.widgets)) {
+      const known = new Set(CATALOGUE.map((row) => row[0]));
+      LAYOUT = {widgets: body.widgets.filter((w) => w && known.has(w.type))};
+      if (!LAYOUT.widgets.length) LAYOUT = structuredClone(DEFAULT_LAYOUT);
+    } else LAYOUT = structuredClone(DEFAULT_LAYOUT);
   } catch {
     LAYOUT = structuredClone(DEFAULT_LAYOUT);
   }

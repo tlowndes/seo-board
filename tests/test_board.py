@@ -323,6 +323,92 @@ class DashboardLayoutTest(unittest.TestCase):
         layout = store.load_dashboard()
         self.assertEqual(layout, store.default_dashboard())
 
+    def test_unknown_widgets_are_ignored_and_valid_ones_kept(self):
+        store.atomic_write(store.dashboard_path(), {
+            "widgets": [
+                {"id": "status", "type": "status", "size": "full"},
+                {"id": "legacy", "type": "old_widget", "size": "full"},
+                {"id": "trend_chart", "type": "trend_chart", "size": "full"},
+                {"id": "notes", "type": "notes", "size": "half", "text": "Keep me"},
+            ]
+        }, 0o600)
+        layout = store.load_dashboard()
+        self.assertEqual([w["type"] for w in layout["widgets"]], ["status", "trend_chart", "notes"])
+        self.assertEqual(layout["widgets"][2]["text"], "Keep me")
+
+    def test_older_saved_layout_still_loads(self):
+        store.save_dashboard({
+            "widgets": [
+                {"id": "status", "type": "status", "size": "full"},
+                {"id": "search_chart", "type": "search_chart", "size": "half"},
+                {"id": "traffic_chart", "type": "traffic_chart", "size": "half"},
+            ]
+        })
+        layout = store.load_dashboard()
+        self.assertEqual([w["type"] for w in layout["widgets"]], ["status", "search_chart", "traffic_chart"])
+
+
+class ChartAggregationTest(unittest.TestCase):
+    def test_position_bands(self):
+        bands = google_api.position_bands([
+            {"position": 1.2},
+            {"position": 3},
+            {"position": 4.0},
+            {"position": 10},
+            {"position": 11.4},
+            {"position": 20},
+            {"position": 21},
+            {"position": None},
+        ])
+        self.assertEqual([b["queries"] for b in bands], [2, 2, 2, 1])
+        self.assertEqual(bands[2]["label"], "Pos 11–20")
+
+    def test_previous_period_deltas(self):
+        self.assertEqual(google_api.pct_change(120, 100), 20.0)
+        self.assertEqual(google_api.pct_change(80, 100), -20.0)
+        self.assertIsNone(google_api.pct_change(10, 0))
+        self.assertIsNone(google_api.pct_change(10, None))
+        deltas = google_api.kpi_deltas(
+            {"clicks": 50, "impressions": 200, "ctr": 4.0, "position": 8.0},
+            {"clicks": 40, "impressions": 250, "ctr": 5.0, "position": 10.0},
+            ("clicks", "impressions", "ctr", "position"),
+        )
+        self.assertEqual(deltas["clicks"], 25.0)
+        self.assertEqual(deltas["impressions"], -20.0)
+        self.assertEqual(deltas["ctr"], -20.0)
+        self.assertEqual(deltas["position"], -20.0)
+
+    def test_device_split_normalise(self):
+        self.assertEqual(google_api.normalise_device("MOBILE"), "Mobile")
+        self.assertEqual(google_api.normalise_device("desktop"), "Desktop")
+        self.assertEqual(google_api.normalise_device("Tablet"), "Tablet")
+        self.assertEqual(google_api.normalise_device("smart tv"), "smart tv")
+
+    def test_low_ctr_flagging(self):
+        self.assertTrue(google_api.is_low_ctr(20, 1.9))
+        self.assertTrue(google_api.is_low_ctr(80, 0.4))
+        self.assertFalse(google_api.is_low_ctr(19, 0.4))
+        self.assertFalse(google_api.is_low_ctr(40, 2.0))
+        self.assertFalse(google_api.is_low_ctr(40, None))
+
+    def test_clarity_js_errors_and_zero_sessions(self):
+        parsed = clarity_api.parse_clarity([
+            {"metricName": "Traffic", "information": [{
+                "totalSessionCount": "0", "totalBotSessionCount": "0", "distinctUserCount": "0",
+            }]},
+            {"metricName": "ScrollDepth", "information": [{"averageScrollDepth": 0}]},
+            {"metricName": "ScriptErrorCount", "information": [{
+                "sessionsCount": "0", "sessionsWithMetricPercentage": 0, "subTotal": "0",
+            }]},
+            {"metricName": "RageClickCount", "information": [{
+                "sessionsCount": "0", "sessionsWithMetricPercentage": 0, "subTotal": "0",
+            }]},
+        ])
+        self.assertEqual(parsed["metrics"]["sessions"], 0)
+        self.assertTrue(parsed["metrics"]["zero_sessions"])
+        self.assertEqual(parsed["metrics"]["js_errors"]["percent"], 0)
+        self.assertEqual(parsed["metrics"]["scroll_depth"], 0)
+
 
 class DashboardHttpTest(unittest.TestCase):
     @classmethod
@@ -427,6 +513,7 @@ class DashboardHttpTest(unittest.TestCase):
         status, page = self.get("/index.html")
         self.assertEqual(status, 200)
         self.assertIn(b"dashboard.js", page)
+        self.assertIn(b"charts.js", page)
         self.assertIn(b"Customise", page)
 
 

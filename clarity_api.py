@@ -142,6 +142,8 @@ def summarise(metrics):
         ("RageClickCount", "rage_clicks"),
         ("QuickbackClick", "quickbacks"),
         ("ExcessiveScroll", "excessive_scroll"),
+        ("ScriptErrorCount", "js_errors"),
+        ("ErrorClickCount", "error_clicks"),
     ):
         row = _first(metrics.get(name))
         out[key] = {
@@ -149,6 +151,8 @@ def summarise(metrics):
             "subtotal": _num(row.get("subTotal")),
             "sessions": _num(row.get("sessionsCount")),
         } if row else None
+    sessions_n = out.get("sessions") or 0
+    out["zero_sessions"] = bool(traffic) and sessions_n == 0
     return out
 
 

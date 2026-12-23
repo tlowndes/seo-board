@@ -15,9 +15,12 @@ WIDGET_TYPES = (
     "search_queries",
     "search_pages",
     "search_chart",
+    "trend_chart",
+    "ranking_bands",
     "traffic_channels",
     "traffic_pages",
     "traffic_chart",
+    "device_split",
     "clarity_pages",
     "quick_links",
     "notes",
@@ -31,9 +34,14 @@ DEFAULT_WIDGETS = (
     {"id": "status", "type": "status", "size": "full"},
     {"id": "search_kpis", "type": "search_kpis", "size": "full"},
     {"id": "traffic_kpis", "type": "traffic_kpis", "size": "half"},
-    {"id": "clarity_summary", "type": "clarity_summary", "size": "half"},
-    {"id": "search_chart", "type": "search_chart", "size": "half"},
-    {"id": "traffic_chart", "type": "traffic_chart", "size": "half"},
+    {"id": "device_split", "type": "device_split", "size": "half"},
+    {"id": "trend_chart", "type": "trend_chart", "size": "full"},
+    {"id": "ranking_bands", "type": "ranking_bands", "size": "half"},
+    {"id": "traffic_channels", "type": "traffic_channels", "size": "half"},
+    {"id": "search_queries", "type": "search_queries", "size": "full"},
+    {"id": "search_pages", "type": "search_pages", "size": "half"},
+    {"id": "traffic_pages", "type": "traffic_pages", "size": "half"},
+    {"id": "clarity_summary", "type": "clarity_summary", "size": "full"},
     {"id": "ahrefs", "type": "ahrefs", "size": "full"},
     {"id": "quick_links", "type": "quick_links", "size": "full"},
 )
@@ -193,7 +201,7 @@ def _clean_note(value):
     return text
 
 
-def validate_dashboard(payload):
+def validate_dashboard(payload, ignore_unknown=False):
     """Return a cleaned layout or raise ValueError."""
     if not isinstance(payload, dict):
         raise ValueError("Send a dashboard layout object.")
@@ -207,25 +215,39 @@ def validate_dashboard(payload):
     seen_types = set()
     for item in widgets:
         if not isinstance(item, dict):
+            if ignore_unknown:
+                continue
             raise ValueError("Each widget must be an object.")
         widget_id = str(item.get("id") or "").strip()
         widget_type = str(item.get("type") or "").strip()
         size = str(item.get("size") or "").strip()
-        if not WIDGET_ID_RE.match(widget_id):
-            raise ValueError("Each widget needs a short id.")
-        if widget_id in seen_ids:
-            raise ValueError("Widget ids must be unique.")
         if widget_type not in WIDGET_TYPES:
+            if ignore_unknown:
+                continue
             raise ValueError("Unknown widget type.")
-        if widget_type in seen_types:
-            raise ValueError("Each widget type can appear only once.")
+        if not WIDGET_ID_RE.match(widget_id):
+            if ignore_unknown:
+                continue
+            raise ValueError("Each widget needs a short id.")
+        if widget_id in seen_ids or widget_type in seen_types:
+            if ignore_unknown:
+                continue
+            raise ValueError("Widget ids must be unique." if widget_id in seen_ids else "Each widget type can appear only once.")
         if size not in WIDGET_SIZES:
+            if ignore_unknown:
+                continue
             raise ValueError("Widget size must be half or full.")
         seen_ids.add(widget_id)
         seen_types.add(widget_type)
         out = {"id": widget_id, "type": widget_type, "size": size}
         if widget_type == "notes":
-            out["text"] = _clean_note(item.get("text"))
+            try:
+                out["text"] = _clean_note(item.get("text"))
+            except ValueError:
+                if ignore_unknown:
+                    out["text"] = ""
+                else:
+                    raise
         cleaned.append(out)
     return {"widgets": cleaned}
 
@@ -236,9 +258,12 @@ def load_dashboard():
         if raw is None:
             return default_dashboard()
         try:
-            return validate_dashboard(raw)
+            cleaned = validate_dashboard(raw, ignore_unknown=True)
         except ValueError:
             return default_dashboard()
+        if not cleaned["widgets"]:
+            return default_dashboard()
+        return cleaned
 
 
 def save_dashboard(payload):
