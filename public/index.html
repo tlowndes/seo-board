@@ -15,9 +15,16 @@
     <p class="take" id="take">A live snapshot of search, traffic and on-page experience.</p>
   </header>
 
-  <div class="export">
-    <button type="button" class="ghost" id="btnPrint">Print or save as PDF</button>
-    <button type="button" class="ghost" id="btnSnap">Save snapshot (HTML)</button>
+  <div class="dash-bar">
+    <div class="export">
+      <button type="button" class="ghost" id="btnPrint">Print or save as PDF</button>
+      <button type="button" class="ghost" id="btnSnap">Save snapshot (HTML)</button>
+    </div>
+    <div class="dash-actions">
+      <span class="save-state" id="saveState" role="status" aria-live="polite"></span>
+      <button type="button" class="ghost" id="btnCustomise">Customise</button>
+      <button type="button" id="btnDone" hidden>Done</button>
+    </div>
   </div>
 
   <div class="card">
@@ -32,156 +39,31 @@
         <button type="button" class="ghost" data-range="90d">90 days</button>
       </div>
     </div>
-    <div class="row" id="sources"></div>
   </div>
 
-  <section class="kpis" id="kpis"></section>
+  <div class="edit-bar" id="editBar" hidden>
+    <button type="button" id="btnAdd">+ Add widget</button>
+    <button type="button" class="ghost" id="btnReset">Reset to default</button>
+    <div class="reset-confirm" id="resetConfirm" hidden>
+      <span class="muted">Restore the default widgets?</span>
+      <button type="button" id="btnResetYes">Reset</button>
+      <button type="button" class="ghost" id="btnResetNo">Cancel</button>
+    </div>
+  </div>
 
-  <section class="grid two">
-    <div class="card"><h2>Daily search clicks</h2><p class="cap">Search Console.</p><div class="chart" id="cClicks"></div><p class="src"><a href="search.html">Open Search</a></p></div>
-    <div class="card"><h2>Daily sessions</h2><p class="cap">GA4.</p><div class="chart" id="cSessions"></div><p class="src"><a href="traffic.html">Open Traffic</a></p></div>
-  </section>
-
-  <form class="card site" id="siteForm">
-    <h2 style="width:100%">Domain Rating</h2>
-    <p class="cap" style="width:100%">Optional. Live from Ahrefs when a key is saved. Compare your site with up to four competitors.</p>
-    <label class="f">Your site<input type="text" id="site" autocomplete="off" placeholder="example.co.uk"></label>
-    <label class="f">Competitors (comma separated, up to 4)<input type="text" id="comp" autocomplete="off" placeholder="rival.co.uk, other.com"></label>
-    <button type="submit">Check</button>
-    <p class="err" id="siteErr" hidden></p>
-    <div class="chart" id="cDr" style="width:100%" hidden></div>
-  </form>
+  <section class="dash-grid" id="dashGrid" aria-live="polite"></section>
 
   <p class="foot">CSV exports for Semrush and Screaming Frog stay on the Tools page. Share links still use Save snapshot.</p>
 </main>
+<div class="scrim widget-scrim" id="addScrim" hidden></div>
+<aside class="widget-panel" id="addPanel" hidden aria-label="Add a widget">
+  <h2>Add widget</h2>
+  <p class="muted" id="addHint">Each widget can be added once. Notes is a single saved scratchpad.</p>
+  <div id="addList"></div>
+  <button type="button" class="ghost" id="btnAddClose">Close</button>
+</aside>
 <script src="vendor/d3.min.js"></script>
 <script src="nav.js"></script>
-<script>
-(() => {
-const B = window.Board, $ = B.qs;
-let GA4 = null, GSC = null, CLARITY = null, STATUS = null, DR = [];
-
-function kpiCard(label, value, sub, src) {
-  const card = document.createElement("div");
-  card.className = "card";
-  const kl = document.createElement("div"); kl.className = "kl"; kl.textContent = label;
-  const kv = document.createElement("div"); kv.className = "kv"; kv.textContent = value;
-  const s = document.createElement("div"); s.className = "sub"; s.textContent = sub || "";
-  const r = document.createElement("div"); r.className = "src"; r.textContent = src;
-  card.append(kl, kv, s, r);
-  return card;
-}
-function disconnectedCard(label, src) {
-  return kpiCard(label, "—", "Not connected yet", src);
-}
-function pill(name, on, href) {
-  const a = document.createElement("a");
-  a.className = "pill " + (on ? "on" : "off");
-  a.href = href;
-  a.textContent = name + (on ? " · connected" : " · not connected");
-  return a;
-}
-
-async function load() {
-  const range = B.range();
-  $("rangeCap").textContent = "Showing the last " + range.replace("d", "") + " days for Search Console and GA4. Clarity covers the last 3 days.";
-  STATUS = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
-  const src = $("sources");
-  src.replaceChildren(
-    pill("GA4", STATUS.google.ga4_ready, STATUS.google.ga4_ready ? "traffic.html" : "settings.html"),
-    pill("Search Console", STATUS.google.gsc_ready, STATUS.google.gsc_ready ? "search.html" : "settings.html"),
-    pill("Clarity", STATUS.clarity.connected, STATUS.clarity.connected ? "clarity.html" : "settings.html"),
-    pill("Ahrefs", STATUS.ahrefs.connected, "settings.html"),
-  );
-
-  const jobs = [];
-  jobs.push(STATUS.google.ga4_ready ? fetch("api/ga4?range=" + range, {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}));
-  jobs.push(STATUS.google.gsc_ready ? fetch("api/gsc?range=" + range, {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}));
-  jobs.push(STATUS.clarity.connected ? fetch("api/clarity?days=3", {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}));
-  [GA4, GSC, CLARITY] = await Promise.all(jobs);
-  render();
-}
-
-function render() {
-  const box = $("kpis");
-  const cards = [];
-  if (GSC && GSC.connected) {
-    cards.push(kpiCard("Search clicks", B.fmt(GSC.kpis.clicks), (GSC.start || "") + " to " + (GSC.end || ""), "Search Console"));
-    cards.push(kpiCard("Impressions", B.fmt(GSC.kpis.impressions), "Average CTR " + B.pct(GSC.kpis.ctr), "Search Console"));
-    cards.push(kpiCard("Average position", GSC.kpis.position == null ? "—" : String(GSC.kpis.position), "Lower is better", "Search Console"));
-  } else {
-    cards.push(disconnectedCard("Search clicks", "Search Console"));
-    cards.push(disconnectedCard("Impressions", "Search Console"));
-  }
-  if (GA4 && GA4.connected) {
-    cards.push(kpiCard("Active users", B.fmt(GA4.kpis.active_users), B.fmt(GA4.kpis.sessions) + " sessions", "GA4"));
-    cards.push(kpiCard("Views", B.fmt(GA4.kpis.views), "Engagement " + B.pct(GA4.kpis.engagement_rate), "GA4"));
-  } else {
-    cards.push(disconnectedCard("Active users", "GA4"));
-  }
-  if (CLARITY && CLARITY.connected && CLARITY.summary) {
-    const s = CLARITY.summary;
-    cards.push(kpiCard("Clarity sessions", B.fmt(s.human_sessions ?? s.sessions), "Last " + (CLARITY.days || 3) + " days", "Clarity"));
-    const rage = s.rage_clicks && s.rage_clicks.percent;
-    cards.push(kpiCard("Rage clicks", rage == null ? "—" : B.pct(rage), "Share of sessions", "Clarity"));
-  } else {
-    cards.push(disconnectedCard("Clarity sessions", "Clarity"));
-  }
-  if (DR[0]) cards.push(kpiCard("Domain Rating", DR[0].dr == null ? "n/a" : String(DR[0].dr), DR[0].domain, "Ahrefs"));
-  box.replaceChildren(...cards);
-
-  if (GSC && GSC.connected) B.lineChart($("cClicks"), GSC.daily || [], "clicks", "Daily search clicks");
-  else B.empty($("cClicks"), "Search Console is not connected yet.", "settings.html");
-  if (GA4 && GA4.connected) B.lineChart($("cSessions"), GA4.daily || [], "sessions", "Daily GA4 sessions");
-  else B.empty($("cSessions"), "GA4 is not connected yet.", "settings.html");
-
-  const bits = [];
-  if (GSC && GSC.connected) bits.push(B.fmt(GSC.kpis.clicks) + " search clicks");
-  if (GA4 && GA4.connected) bits.push(B.fmt(GA4.kpis.active_users) + " active users");
-  $("take").textContent = bits.length ? bits.join(" · ") + "." : "Connect Google, Clarity or Ahrefs in Settings to see live figures. Nothing here is estimated.";
-}
-
-const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
-const clean = (s) => s.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[\/?#].*$/, "");
-$("siteForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const err = $("siteErr");
-  const site = clean($("site").value);
-  const comps = $("comp").value.split(/[,\s]+/).map(clean).filter(Boolean).slice(0, 4);
-  const list = [site, ...comps].filter((d, i, a) => d && a.indexOf(d) === i);
-  if (!site || !list.every((d) => DOMAIN_RE.test(d))) { err.textContent = "Enter plain domain names, such as example.co.uk."; err.hidden = false; return; }
-  err.hidden = true;
-  const btn = e.submitter; if (btn) btn.disabled = true;
-  try {
-    const r = await fetch("api/dr?domains=" + encodeURIComponent(list.join(",")), {cache: "no-store"});
-    const body = await r.json();
-    if (!r.ok) throw new Error(body.error?.message || "Lookup failed.");
-    DR = body.domain_rating.targets.map((t) => ({domain: t.target, dr: t.domain_rating, label: t.target, value: t.domain_rating}));
-    $("cDr").hidden = false;
-    B.hbars($("cDr"), DR, {
-      empty: "Ahrefs returned no domains.", max: 100, label: (d) => d.label, value: (d) => d.value,
-      fmt: (v) => String(v), hi: (d, i) => i === 0, aria: "Bar chart of Domain Rating for your site and competitors",
-    });
-    render();
-  } catch (x) { err.textContent = x.message; err.hidden = false; }
-  finally { if (btn) btn.disabled = false; }
-});
-
-$("btnPrint").addEventListener("click", () => window.print());
-$("btnSnap").addEventListener("click", () => {
-  const doc = document.documentElement.cloneNode(true);
-  doc.querySelectorAll("script, .export, form.site, .top, .drawer, .scrim, .foot").forEach((n) => n.remove());
-  const stamp = new Date().toISOString().slice(0, 10);
-  const blob = new Blob(["<!doctype html>\n" + doc.outerHTML], {type: "text/html"});
-  const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(blob), download: "seo-board-" + stamp + ".html"});
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-});
-
-B.bindRange($("range"), () => load());
-load();
-window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(render, 150); });
-})();
-</script>
+<script src="dashboard.js"></script>
 </body>
 </html>
