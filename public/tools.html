@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Tools · SEO board</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tools</h1>
+    <p class="take">Upload Search Console, GA4, Semrush and Screaming Frog exports. Files stay in this browser tab. Live figures are on Overview, Traffic and Search.</p>
+    <p class="take" id="take"></p>
+  </header>
+
+  <div class="export">
+    <button type="button" class="ghost" id="btnPrint">Print or save as PDF</button>
+    <button type="button" class="ghost" id="btnSnap">Save snapshot (HTML)</button>
+  </div>
+
+  <form class="card site" id="siteForm">
+    <label class="f">Your site<input type="text" id="site" autocomplete="off" placeholder="example.co.uk"></label>
+    <label class="f">Competitors (comma separated, up to 4)<input type="text" id="comp" autocomplete="off" placeholder="rival.co.uk, other.com"></label>
+    <button type="submit">Check</button>
+    <p class="err" id="siteErr" hidden></p>
+  </form>
+
+  <section class="kpis">
+    <div class="card"><div class="kl">Domain Rating</div><div class="kv" id="kDr">—</div><div class="sub" id="kDrSite">—</div><div class="src" id="kDrSrc">Ahrefs</div></div>
+    <div class="card"><div class="kl">Search clicks</div><div class="kv" id="kClicks">—</div><div class="sub"><span id="kClicksChg">—</span> · <span id="kWindow">—</span></div><div class="src">Search Console</div></div>
+    <div class="card"><div class="kl">Impressions</div><div class="kv" id="kImpr">—</div><div class="sub"><span id="kImprChg">—</span> vs previous period</div><div class="src">Search Console</div></div>
+    <div class="card"><div class="kl">Average position</div><div class="kv" id="kPos">—</div><div class="sub"><span id="kPosChg">—</span> places vs previous period</div><div class="src">Search Console</div></div>
+    <div class="card"><div class="kl">Organic share of sessions</div><div class="kv" id="kOrg">—</div><div class="sub"><span id="kOrgN">—</span> organic sessions</div><div class="src">GA4</div></div>
+    <div class="card"><div class="kl">Keywords in top 10</div><div class="kv" id="kTop10">—</div><div class="sub">of <span id="kRanking">—</span> ranking keywords</div><div class="src">Semrush</div></div>
+    <div class="card"><div class="kl">Site issues</div><div class="kv" id="kIssues">—</div><div class="sub">across <span id="kCrawled">—</span> crawled pages</div><div class="src">Screaming Frog</div></div>
+  </section>
+
+  <section class="grid two">
+    <div class="card"><h2>Daily search clicks</h2><p class="cap">Clicks from Google Search each day. Search Console.</p><div class="chart" id="cClicks"></div></div>
+    <div class="card"><h2>Domain Rating vs competitors</h2><p class="cap">Link authority on Ahrefs' 0–100 scale. Live from Ahrefs.</p><div class="chart" id="cDr"></div></div>
+    <div class="card"><h2>Sessions by channel</h2><p class="cap">Where visits come from. GA4.</p><div class="chart" id="cChannels"></div></div>
+    <div class="card"><h2>Keyword positions</h2><p class="cap">How many tracked keywords sit in each band of Google results. Semrush.</p><div class="chart" id="cPos"></div></div>
+  </section>
+
+  <section class="grid one">
+    <div class="card"><h2>Site health</h2><p class="cap">Pages hitting each check in the latest crawl. Screaming Frog.</p><div class="tw"><table><thead><tr><th>Check</th><th class="n">Pages</th></tr></thead><tbody id="tHealth"></tbody></table></div></div>
+    <div class="card"><h2>Top search queries</h2><p class="cap">Top 10 queries by clicks. Search Console.</p><div class="tw"><table><thead><tr><th>Query</th><th class="n">Clicks</th><th class="n">Impr.</th><th class="n">CTR %</th><th class="n">Pos.</th></tr></thead><tbody id="tQueries"></tbody></table></div></div>
+    <div class="card"><h2>Quick wins</h2><p class="cap">Keywords at positions 4–20, biggest search volume first. Nudge these onto page one. Semrush.</p><div class="tw"><table><thead><tr><th>Keyword</th><th class="n">Pos.</th><th class="n">Prev.</th><th class="n">Volume</th><th>Page</th></tr></thead><tbody id="tWins"></tbody></table></div></div>
+  </section>
+
+  <details class="card" id="sources">
+    <summary>Sources: upload your exports</summary>
+    <p class="cap" style="margin-top:10px">Each slot starts with made-up sample data for a fictional bakery. Upload your own export and the board updates. Files stay in this browser tab and are not saved on the server. Reload the page to go back to sample data.</p>
+    <div id="slots"></div>
+  </details>
+
+  <p class="foot">Domain Rating by Ahrefs. Sample data is fictional until you upload exports.</p>
+</main>
+
+<script src="vendor/d3.min.js"></script>
+<script src="nav.js"></script>
+<script>
+(() => {
+const $ = (id) => document.getElementById(id);
+const fmt = d3.format(',');
+const pct1 = d3.format('.1f');
+const short = (n) => (n >= 10000 ? d3.format('.3~s')(n).replace('G', 'B') : fmt(n));
+
+/* ---------- Export specs: which columns to read, matched by name ---------- */
+const SPECS = {
+  gsc_dates: {title: 'Search Console daily', hint: 'Dates.csv from the Search Console zip', cols: [
+    ['date', /^date$/i, 'text'], ['clicks', /^clicks$/i, 'num'], ['impressions', /^impressions$/i, 'num'],
+    ['ctr', /^ctr$/i, 'pct'], ['position', /^position$/i, 'num']]},
+  gsc_queries: {title: 'Search Console queries', hint: 'Queries.csv from the Search Console zip', cols: [
+    ['query', /^(top )?quer(y|ies)$/i, 'text'], ['clicks', /^clicks$/i, 'num'], ['impressions', /^impressions$/i, 'num'],
+    ['ctr', /^ctr$/i, 'pct'], ['position', /^position$/i, 'num']]},
+  ga4_channels: {title: 'GA4 traffic acquisition', hint: 'Traffic acquisition CSV from GA4', cols: [
+    ['channel', /channel group|^channel$/i, 'text'], ['sessions', /^sessions$/i, 'num'],
+    ['engaged_sessions', /^engaged sessions$/i, 'num'], ['engagement_rate', /^engagement rate$/i, 'pct'],
+    ['key_events', /^(key events|conversions)$/i, 'num']]},
+  sf_crawl: {title: 'Screaming Frog crawl', hint: 'Internal (HTML) CSV from Screaming Frog', cols: [
+    ['url', /^address$/i, 'text'], ['content_type', /^content type$/i, 'text'], ['status_code', /^status code$/i, 'num'],
+    ['indexability', /^indexability$/i, 'text'], ['title', /^title 1$/i, 'text'], ['title_length', /^title 1 length$/i, 'num'],
+    ['meta_description', /^meta description 1$/i, 'text'], ['h1', /^h1-1$/i, 'text'], ['word_count', /^word count$/i, 'num'],
+    ['response_time', /^response time$/i, 'num']]},
+  semrush: {title: 'Semrush organic positions', hint: 'Organic Research positions CSV from Semrush', cols: [
+    ['keyword', /^keyword$/i, 'text'], ['position', /^position$/i, 'num'], ['previous_position', /^previous position$/i, 'num'],
+    ['volume', /^(search )?volume$/i, 'num'], ['url', /^url$/i, 'text']]},
+};
+const LABEL = {gsc_dates: 'Daily', gsc_queries: 'Queries', ga4_channels: 'Channels', sf_crawl: 'Crawl', semrush: 'Keywords'};
+
+/* ---------- CSV reading ---------- */
+function parseDelim(t, d) {
+  const out = []; let row = [], f = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === d) { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(f); out.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f !== '' || row.length) { row.push(f); out.push(row); }
+  return out;
+}
+function readExport(text, spec) {
+  const clean = String(text).replace(/^﻿/, '').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+  let best = null;
+  for (const d of [',', '\t', ';']) {
+    const rows = parseDelim(clean, d);
+    const h = rows.findIndex((r) => r.some((c) => spec.cols[0][1].test(c.trim())) &&
+      spec.cols.filter((s) => r.some((c) => s[1].test(c.trim()))).length >= Math.min(2, spec.cols.length));
+    if (h >= 0 && (!best || rows[h].length > best.rows[best.h].length)) best = {rows, h};
+  }
+  if (!best) throw new Error('No "' + spec.cols[0][0] + '" column found. Is this the right export?');
+  const head = best.rows[best.h].map((c) => c.trim());
+  const idx = spec.cols.map((s) => head.findIndex((c) => s[1].test(c)));
+  const num = (v) => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[£$€%\s,]/g, '')); return Number.isFinite(n) ? n : null; };
+  const pct = (v) => { const n = num(v); if (n == null) return null; return Math.round((String(v).includes('%') || n > 1 ? n : n * 100) * 100) / 100; };
+  const rows = [];
+  for (const r of best.rows.slice(best.h + 1)) {
+    const o = {};
+    spec.cols.forEach((s, i) => {
+      const v = idx[i] < 0 ? '' : String(r[idx[i]] ?? '').trim();
+      o[s[0]] = s[2] === 'text' ? (v || null) : s[2] === 'pct' ? pct(v) : num(v);
+    });
+    if (o[spec.cols[0][0]] == null) continue;
+    rows.push(o);
+  }
+  return rows;
+}
+
+/* ---------- Sample data (fictional bakery, deterministic) ---------- */
+const R = (() => { let s = 7; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; })();
+function sampleDates() {
+  const out = [], start = Date.UTC(2026, 9, 18);
+  for (let i = 0; i < 56; i++) {
+    const d = new Date(start + i * 864e5);
+    const wk = [0, 6].includes(d.getUTCDay()) ? 0.8 : 1.05;
+    const clicks = Math.round((38 + i * 0.3 + R() * 12) * wk);
+    const impressions = Math.round(clicks * (11 + R() * 6));
+    out.push({date: d.toISOString().slice(0, 10), clicks, impressions, ctr: Math.round((clicks / impressions) * 10000) / 100,
+      position: Math.round((9 + R() * 3 - i * 0.02) * 10) / 10});
+  }
+  return out;
+}
+function sampleQueries() {
+  const q = ['crumb and co bakery', 'sourdough near me', 'custard croissant recipe', 'gluten free sourdough', 'birthday cake bristol',
+    'bakery opening hours', 'rye bread recipe', 'focaccia tips', 'bakery near me', 'pastry courses'];
+  return q.map((query, i) => { const impressions = Math.round(900 / (i + 1) + R() * 200); const clicks = Math.round(impressions * (0.12 - i * 0.008));
+    return {query, clicks, impressions, ctr: Math.round((clicks / impressions) * 10000) / 100, position: Math.round((2 + i * 0.7 + R()) * 10) / 10}; });
+}
+function sampleChannels() {
+  return [['Organic Search', 4120, 0.58], ['Direct', 2310, 0.61], ['Referral', 640, 0.44], ['Organic Social', 512, 0.37],
+    ['Paid Search', 388, 0.52], ['Email', 221, 0.7], ['Unassigned', 96, 0.2]]
+    .map(([channel, sessions, er]) => ({channel, sessions, engaged_sessions: Math.round(sessions * er), engagement_rate: Math.round(er * 1000) / 10, key_events: Math.round(sessions * 0.03)}));
+}
+function sampleCrawl() {
+  const paths = ['', 'sourdough', 'custard-croissant', 'cakes', 'cakes/birthday', 'about', 'contact', 'blog/rye-bread', 'blog/focaccia', 'blog/starter-tips',
+    'classes', 'classes/pastry', 'shop', 'shop/gift-cards', 'locations', 'locations/bristol', 'locations/bath', 'press', 'faq', 'careers',
+    'blog/sourdough-myths', 'blog/gluten-free', 'menu', 'menu/breakfast', 'menu/lunch', 'wholesale', 'allergens', 'terms', 'privacy', 'old-menu'];
+  return paths.map((p, i) => {
+    const status = i === 6 ? 404 : i === 9 ? 301 : i === 27 ? 500 : 200;
+    const nonIndex = i === 28 || i === 13;
+    const title = i === 4 ? '' : i === 19 ? 'Our very long page title that goes well past the sixty character limit for search' : 'Crumb & Co: ' + (p || 'home');
+    return {url: 'https://example-bakery.co.uk/' + p, content_type: 'text/html; charset=utf-8', status_code: status,
+      indexability: nonIndex ? 'Non-Indexable' : 'Indexable', title, title_length: title.length,
+      meta_description: i % 5 === 3 ? '' : 'Freshly baked bread and pastry from Crumb & Co.', h1: i % 8 === 5 ? '' : 'Crumb & Co',
+      word_count: i % 4 === 1 ? 210 : 340 + i * 11, response_time: i % 7 === 2 ? 1.4 : Math.round((0.2 + R() * 0.5) * 100) / 100};
+  });
+}
+function sampleSemrush() {
+  const kws = ['sourdough bristol', 'custard croissant', 'bakery bristol', 'best sourdough uk', 'birthday cake bristol', 'rye bread recipe',
+    'focaccia recipe', 'gluten free bread bristol', 'pastry course bristol', 'sourdough starter', 'bakery near clifton', 'bread flour uk',
+    'cinnamon bun recipe', 'vegan croissant', 'wholesale bread bristol', 'cake delivery bristol', 'sourdough classes', 'bakery bath',
+    'bagel recipe', 'croissant recipe', 'sourdough bread near me', 'bakery opening hours bristol', 'banana bread recipe', 'brioche recipe',
+    'artisan bread bristol', 'bakery gift cards', 'sourdough loaf', 'pastry chef courses', 'bread making class', 'birthday cakes bath'];
+  return kws.map((keyword, i) => {
+    const position = i < 4 ? 1 + Math.round(R() * 6) : Math.round(4 + R() * 55);
+    const previous = Math.max(1, position + Math.round((R() - 0.5) * 8));
+    return {keyword, position, previous_position: previous, volume: Math.round(2400 / (i + 1) + R() * 300),
+      url: 'https://example-bakery.co.uk/' + (i % 3 ? 'blog/' + keyword.split(' ')[0] : 'menu')};
+  });
+}
+const DATA = {gsc_dates: sampleDates(), gsc_queries: sampleQueries(), ga4_channels: sampleChannels(),
+  sf_crawl: sampleCrawl(), semrush: sampleSemrush()};
+const SAMPLE = {gsc_dates: true, gsc_queries: true, ga4_channels: true, sf_crawl: true, semrush: true};
+const SAMPLE_DR = [{domain: 'example-bakery.co.uk', dr: 34}, {domain: 'rival-bakes.co.uk', dr: 41}, {domain: 'crumbtrail.com', dr: 52}, {domain: 'flourpower.net', dr: 27}];
+let DR = SAMPLE_DR, DR_SAMPLE = true;
+
+/* ---------- Calculations ---------- */
+function gscSummary(rows) {
+  const r = rows.filter((d) => d.date && d.clicks != null).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const n = r.length >= 56 ? 28 : Math.floor(r.length / 2);
+  if (!n) return null;
+  const cur = r.slice(-n), prev = r.slice(-2 * n, -n);
+  const sum = (a, k) => a.reduce((s, x) => s + (Number(x[k]) || 0), 0);
+  const pos = (a) => { const im = sum(a, 'impressions'); return im ? a.reduce((s, x) => s + (Number(x.position) || 0) * (Number(x.impressions) || 0), 0) / im : null; };
+  const chg = (a, b) => (b ? Math.round(((a - b) / b) * 1000) / 10 : null);
+  const c = sum(cur, 'clicks'), cp = sum(prev, 'clicks'), i = sum(cur, 'impressions'), ip = sum(prev, 'impressions');
+  const p = pos(cur), pp = pos(prev);
+  return {n, start: cur[0].date, end: cur[n - 1].date, clicks: c, clicksChg: chg(c, cp), impr: i, imprChg: chg(i, ip),
+    position: p == null ? null : Math.round(p * 10) / 10, posChg: p == null || pp == null ? null : Math.round((p - pp) * 10) / 10};
+}
+function ga4Summary(rows) {
+  const r = rows.filter((x) => x.channel);
+  const total = r.reduce((s, x) => s + (Number(x.sessions) || 0), 0);
+  const organic = r.filter((x) => /organic search/i.test(x.channel)).reduce((s, x) => s + (Number(x.sessions) || 0), 0);
+  return {total, organic, share: total ? Math.round((organic / total) * 1000) / 10 : null};
+}
+function sfHealth(crawl) {
+  const pages = crawl.filter((p) => !p.content_type || /html/i.test(p.content_type));
+  const code = (p) => Number(p.status_code) || 0;
+  const ok = (p) => code(p) === 200 && !/non/i.test(p.indexability || '');
+  const checks = [
+    ['Broken pages (4xx)', (p) => code(p) >= 400 && code(p) < 500, 'bad'],
+    ['Server errors (5xx)', (p) => code(p) >= 500, 'bad'],
+    ['Missing title', (p) => ok(p) && !p.title, 'bad'],
+    ['Missing H1', (p) => ok(p) && !p.h1, 'bad'],
+    ['Redirects (3xx)', (p) => code(p) >= 300 && code(p) < 400, 'warn'],
+    ['Non-indexable pages', (p) => /non/i.test(p.indexability || ''), 'warn'],
+    ['Title over 60 characters', (p) => ok(p) && (Number(p.title_length) || (p.title || '').length) > 60, 'warn'],
+    ['Missing meta description', (p) => ok(p) && !p.meta_description, 'warn'],
+    ['Thin content (under 300 words)', (p) => ok(p) && p.word_count != null && Number(p.word_count) < 300, 'warn'],
+    ['Slow response (over 1s)', (p) => Number(p.response_time) > 1, 'warn'],
+  ];
+  return {pagesCrawled: pages.length, checks: checks.map(([check, test, severity]) => ({check, pages: pages.filter(test).length, severity}))};
+}
+function semrushSummary(kws) {
+  const ranked = kws.filter((k) => Number(k.position) > 0);
+  return {ranking: ranked.length, top10: ranked.filter((k) => Number(k.position) <= 10).length};
+}
+const bands = (kws) => [['Top 3', 1, 3], ['4–10', 4, 10], ['11–20', 11, 20], ['21–100', 21, 100]]
+  .map(([bucket, lo, hi]) => ({bucket, keywords: kws.filter((k) => Number(k.position) >= lo && Number(k.position) <= hi).length}));
+
+/* ---------- Drawing helpers ---------- */
+function msg(el, text) { const d = document.createElement('div'); d.className = 'msg'; d.textContent = text; el.replaceChildren(d); }
+function tooltip(el) {
+  el.style.position = 'relative';
+  const t = document.createElement('div'); t.className = 'tip'; t.hidden = true; el.appendChild(t);
+  return {
+    show(e, lines) {
+      t.replaceChildren(...lines.map((l, i) => { const d = document.createElement('div'); d.textContent = l; if (!i) d.style.fontWeight = '600'; return d; }));
+      t.hidden = false;
+      const r = el.getBoundingClientRect();
+      t.style.left = Math.max(0, Math.min(e.clientX - r.left + 12, el.clientWidth - t.offsetWidth - 2)) + 'px';
+      t.style.top = (e.clientY - r.top + 12) + 'px';
+    },
+    hide() { t.hidden = true; },
+  };
+}
+function hbars(el, rows, o) {
+  el.replaceChildren();
+  if (!rows.length) return msg(el, o.empty);
+  const w = Math.max(200, el.clientWidth), rh = 38, h = rows.length * rh + 4;
+  const max = o.max ?? (d3.max(rows, o.value) || 1);
+  const x = d3.scaleLinear().domain([0, max]).range([0, w - 70]);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h).attr('role', 'img').attr('aria-label', o.aria);
+  const tip = tooltip(el);
+  const g = svg.selectAll('g').data(rows).join('g').attr('transform', (d, i) => `translate(0,${i * rh})`);
+  g.append('text').attr('class', 'lbl').attr('y', 12).text(o.label);
+  g.append('rect').attr('y', 18).attr('height', 13).attr('rx', 2)
+    .attr('width', (d) => Math.max(1, x(o.value(d) || 0)))
+    .attr('fill', (d, i) => (o.hi(d, i) ? 'var(--accent)' : 'var(--muted)'))
+    .on('mousemove', (e, d) => tip.show(e, [o.label(d), o.fmt(o.value(d))])).on('mouseleave', () => tip.hide());
+  g.append('text').attr('y', 29).attr('x', (d) => x(o.value(d) || 0) + 6).text((d) => (o.value(d) == null ? 'n/a' : o.fmt(o.value(d))));
+}
+function lineClicks(el, rows) {
+  el.replaceChildren();
+  const p = d3.utcParse('%Y-%m-%d');
+  const data = rows.map((d) => ({...d, t: p(String(d.date).slice(0, 10))})).filter((d) => d.t && d.clicks != null).sort((a, b) => a.t - b.t);
+  if (!data.length) return msg(el, 'No daily rows in this export.');
+  const w = Math.max(240, el.clientWidth), h = 200, ml = 48, mr = 14;
+  const y = d3.scaleLinear().domain([0, d3.max(data, (d) => d.clicks) || 1]).nice().range([h - 24, 8]);
+  const x = d3.scaleUtc().domain(d3.extent(data, (d) => d.t)).range([ml, w - mr]);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h).attr('role', 'img').attr('aria-label', 'Line chart of daily clicks from Google Search');
+  svg.append('g').attr('transform', `translate(${ml},0)`).call(d3.axisLeft(y).ticks(4).tickSize(-(w - ml - mr)).tickFormat(fmt))
+    .call((g) => { g.select('.domain').remove(); g.selectAll('line').style('stroke', 'var(--grid)'); });
+  svg.append('g').attr('transform', `translate(0,${h - 24})`).call(d3.axisBottom(x).ticks(w < 420 ? 3 : 6).tickFormat(d3.utcFormat('%-d %b')).tickSizeOuter(0))
+    .call((g) => g.selectAll('line').remove());
+  svg.append('path').datum(data).attr('fill', 'none').attr('stroke', 'var(--accent)').attr('stroke-width', 2)
+    .attr('d', d3.line().x((d) => x(d.t)).y((d) => y(d.clicks)));
+  const dot = svg.append('circle').attr('r', 4).attr('fill', 'var(--accent)').attr('opacity', 0);
+  const tip = tooltip(el), bis = d3.bisector((d) => d.t).center;
+  svg.append('rect').attr('x', ml).attr('y', 0).attr('width', w - ml - mr).attr('height', h - 24).attr('fill', 'transparent')
+    .on('mousemove', (e) => {
+      const [px] = d3.pointer(e, svg.node());
+      const d = data[bis(data, x.invert(px))];
+      dot.attr('cx', x(d.t)).attr('cy', y(d.clicks)).attr('opacity', 1);
+      tip.show(e, [d3.utcFormat('%a %-d %b %Y')(d.t), fmt(d.clicks) + ' clicks', d.impressions != null ? fmt(d.impressions) + ' impressions' : ''].filter(Boolean));
+    })
+    .on('mouseleave', () => { dot.attr('opacity', 0); tip.hide(); });
+}
+const td = (text, cls = '') => Object.assign(document.createElement('td'), {textContent: text ?? '', className: cls});
+function fillTable(tb, cols, rows, empty, rowFn) {
+  if (!rows.length) { const tr = document.createElement('tr'); const c = td(empty, 'msg'); c.colSpan = cols; tr.append(c); return tb.replaceChildren(tr); }
+  tb.replaceChildren(...rows.map(rowFn));
+}
+const pathOf = (u) => { try { return new URL(u).pathname; } catch { return u || ''; } };
+
+/* ---------- Render everything from the current data ---------- */
+function render() {
+  const g = gscSummary(DATA.gsc_dates), ga = ga4Summary(DATA.ga4_channels), health = sfHealth(DATA.sf_crawl);
+  const sem = semrushSummary(DATA.semrush);
+  const issues = health.checks.reduce((s, c) => s + c.pages, 0);
+  const top10 = sem.top10;
+
+  const dir = !g || g.clicksChg == null ? 'flat' : g.clicksChg > 0 ? 'up' : g.clicksChg < 0 ? 'down' : 'flat';
+  const chgTxt = g && g.clicksChg != null ? pct1(Math.abs(g.clicksChg)) + '%' : '';
+  $('take').replaceChildren(
+    document.createTextNode('Search clicks are '), Object.assign(document.createElement('b'), {textContent: dir + (chgTxt ? ' ' + chgTxt : '')}),
+    document.createTextNode(' on the previous period, with '), Object.assign(document.createElement('b'), {textContent: fmt(top10)}),
+    document.createTextNode(' keywords in Google’s top 10 and '), Object.assign(document.createElement('b'), {textContent: fmt(issues)}),
+    document.createTextNode(' site issues to fix.'));
+
+  const setChg = (el, v, goodWhenUp, unit) => {
+    el.classList.remove('good', 'bad');
+    if (v == null) return (el.textContent = 'no earlier period');
+    el.textContent = (v > 0 ? '+' : '') + pct1(v) + unit;
+    if (v !== 0) el.classList.add((v > 0) === goodWhenUp ? 'good' : 'bad');
+  };
+  const dr0 = DR[0] || {};
+  $('kDr').textContent = dr0.dr == null ? 'n/a' : String(dr0.dr);
+  $('kDrSite').textContent = dr0.domain || '—';
+  $('kDrSrc').textContent = DR_SAMPLE ? 'Sample · check a domain for live Ahrefs data' : 'Ahrefs · live';
+  $('kClicks').textContent = g ? short(g.clicks) : '—';
+  setChg($('kClicksChg'), g && g.clicksChg, true, '%');
+  $('kWindow').textContent = g ? `${g.n} days to ${d3.utcFormat('%-d %b')(d3.utcParse('%Y-%m-%d')(String(g.end).slice(0, 10)) || new Date())}` : '—';
+  $('kImpr').textContent = g ? short(g.impr) : '—';
+  setChg($('kImprChg'), g && g.imprChg, true, '%');
+  $('kPos').textContent = g && g.position != null ? pct1(g.position) : 'n/a';
+  setChg($('kPosChg'), g && g.posChg, false, '');
+  $('kOrg').textContent = ga.share == null ? 'n/a' : pct1(ga.share) + '%';
+  $('kOrgN').textContent = fmt(ga.organic);
+  $('kTop10').textContent = fmt(top10);
+  $('kRanking').textContent = fmt(sem.ranking);
+  $('kIssues').textContent = fmt(issues);
+  $('kCrawled').textContent = fmt(health.pagesCrawled);
+
+  lineClicks($('cClicks'), DATA.gsc_dates);
+  hbars($('cDr'), DR.map((d) => ({label: d.domain, value: d.dr})), {
+    empty: 'Ahrefs returned no domains.', max: 100, label: (d) => d.label, value: (d) => d.value, fmt: (v) => pct1(v).replace(/\.0$/, ''),
+    hi: (d, i) => i === 0, aria: 'Bar chart of Domain Rating for your site and competitors'});
+  const chans = DATA.ga4_channels.filter((r) => r.channel && r.sessions != null).sort((a, b) => b.sessions - a.sessions);
+  hbars($('cChannels'), chans, {empty: 'No channel rows in this export.', label: (d) => d.channel, value: (d) => d.sessions, fmt,
+    hi: (d) => /organic search/i.test(d.channel), aria: 'Bar chart of sessions by channel, organic search highlighted'});
+  hbars($('cPos'), bands(DATA.semrush), {empty: 'No keywords in this export.', label: (d) => d.bucket, value: (d) => d.keywords, fmt,
+    hi: (d, i) => i < 2, aria: 'Bar chart of keywords by Google position band'});
+
+  fillTable($('tHealth'), 2, health.checks, 'No pages in this crawl.', (r) => {
+    const tr = document.createElement('tr');
+    tr.append(td(r.check), td(fmt(r.pages), 'n ' + (r.pages ? (r.severity === 'bad' ? 'bad' : 'warn') : 'good')));
+    return tr;
+  });
+  const topQ = DATA.gsc_queries.filter((r) => r.query).sort((a, b) => (b.clicks || 0) - (a.clicks || 0)).slice(0, 10);
+  fillTable($('tQueries'), 5, topQ, 'No queries in this export.', (r) => {
+    const tr = document.createElement('tr');
+    tr.append(td(r.query, 't'), td(fmt(r.clicks ?? 0), 'n'), td(fmt(r.impressions ?? 0), 'n'), td(r.ctr == null ? '' : pct1(r.ctr), 'n'), td(r.position == null ? '' : pct1(r.position), 'n'));
+    return tr;
+  });
+  const wins = DATA.semrush.filter((r) => r.position >= 4 && r.position <= 20).sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 10);
+  fillTable($('tWins'), 5, wins, 'No keywords at positions 4–20 right now.', (r) => {
+    const tr = document.createElement('tr');
+    const prev = Number(r.previous_position) || 0;
+    tr.append(td(r.keyword, 't'), td(String(r.position), 'n ' + (prev && r.position < prev ? 'good' : prev && r.position > prev ? 'bad' : '')),
+      td(prev ? String(prev) : 'new', 'n'), td(fmt(r.volume ?? 0), 'n'), td(pathOf(r.url), 't'));
+    return tr;
+  });
+}
+
+/* ---------- Sources: upload slots ---------- */
+function buildSlots() {
+  const box = $('slots');
+  for (const key of Object.keys(SPECS)) {
+    const spec = SPECS[key];
+    const wrap = document.createElement('div'); wrap.className = 'slot';
+    const title = document.createElement('strong'); title.dataset.title = key;
+    const st = document.createElement('div'); st.className = 'st'; st.dataset.status = key;
+    const input = document.createElement('input'); input.type = 'file'; input.accept = '.csv,.tsv,.txt,text/csv'; input.setAttribute('aria-label', spec.title + ' file');
+    const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'ghost'; reset.textContent = 'Use sample data';
+    input.addEventListener('change', async () => {
+      const f = input.files[0]; if (!f) return;
+      try {
+        const rows = readExport(await f.text(), spec);
+        if (!rows.length) throw new Error('No data rows found.');
+        DATA[key] = rows; SAMPLE[key] = false; st.textContent = 'Using ' + f.name + ' (' + fmt(rows.length) + ' rows)';
+        st.classList.remove('bad');
+      } catch (e) { st.textContent = e.message + ' Sample data is still in use.'; st.classList.add('bad'); return; }
+      render(); refreshTitles();
+    });
+    reset.addEventListener('click', () => { input.value = ''; DATA[key] = resetSample(key); SAMPLE[key] = true; st.textContent = 'Sample data'; st.classList.remove('bad'); render(); refreshTitles(); });
+    st.textContent = 'Sample data';
+    wrap.append(title, st, input, reset);
+    box.append(wrap);
+  }
+  refreshTitles();
+}
+function refreshTitles() {
+  document.querySelectorAll('[data-title]').forEach((el) => {
+    const k = el.dataset.title;
+    el.textContent = (SAMPLE[k] ? 'Sample – ' : '') + SPECS[k].title;
+  });
+}
+const SAMPLE_BUILDERS = {gsc_dates: sampleDates, gsc_queries: sampleQueries, ga4_channels: sampleChannels, sf_crawl: sampleCrawl, semrush: sampleSemrush};
+function resetSample(k) { return SAMPLE_BUILDERS[k](); }
+
+/* ---------- Domain Rating lookup (server-side key) ---------- */
+const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const clean = (s) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[\/?#].*$/, '');
+$('siteForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('siteErr');
+  const site = clean($('site').value);
+  const comps = $('comp').value.split(/[,\s]+/).map(clean).filter(Boolean).slice(0, 4);
+  const list = [site, ...comps].filter((d, i, a) => d && a.indexOf(d) === i);
+  if (!site || !list.every((d) => DOMAIN_RE.test(d))) { err.textContent = 'Enter plain domain names, such as example.co.uk.'; err.hidden = false; return; }
+  err.hidden = true;
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('api/dr?domains=' + encodeURIComponent(list.join(',')), {cache: 'no-store'});
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.error?.message || 'Lookup failed.');
+    DR = body.domain_rating.targets.map((t) => ({domain: t.target, dr: t.domain_rating}));
+    DR_SAMPLE = false;
+    render();
+  } catch (x) { err.textContent = x.message; err.hidden = false; }
+  finally { if (btn) btn.disabled = false; }
+});
+$('site').value = 'example-bakery.co.uk';
+$('comp').value = 'rival-bakes.co.uk, crumbtrail.com, flourpower.net';
+
+$('btnPrint').addEventListener('click', () => window.print());
+$('btnSnap').addEventListener('click', () => {
+  const doc = document.documentElement.cloneNode(true);
+  doc.querySelectorAll('script, .export, form.site, details, .top, .drawer, .scrim').forEach((n) => n.remove());
+  const stamp = new Date().toISOString().slice(0, 10);
+  const blob = new Blob(['<!doctype html>\n' + doc.outerHTML], {type: 'text/html'});
+  const a = Object.assign(document.createElement('a'), {href: URL.createObjectURL(blob), download: 'seo-board-' + stamp + '.html'});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+buildSlots();
+render();
+window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(render, 150); });
+})();
+</script>
+</body>
+</html>

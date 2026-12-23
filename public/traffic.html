@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Traffic · SEO board</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Traffic</h1>
+    <p class="take">Live Google Analytics 4 figures for the selected period.</p>
+  </header>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <p class="cap" id="cap" style="margin:0">GA4</p>
+      <div class="range" id="range">
+        <button type="button" class="ghost" data-range="7d">7 days</button>
+        <button type="button" class="ghost" data-range="28d">28 days</button>
+        <button type="button" class="ghost" data-range="90d">90 days</button>
+      </div>
+    </div>
+  </div>
+  <div id="gate"></div>
+  <section class="kpis" id="kpis" hidden>
+    <div class="card"><div class="kl">Active users</div><div class="kv" id="kUsers">—</div><div class="sub" id="kUsersChg">—</div></div>
+    <div class="card"><div class="kl">Sessions</div><div class="kv" id="kSess">—</div><div class="sub" id="kSessChg">—</div></div>
+    <div class="card"><div class="kl">Views</div><div class="kv" id="kViews">—</div><div class="sub" id="kViewsChg">—</div></div>
+    <div class="card"><div class="kl">Engagement rate</div><div class="kv" id="kEng">—</div><div class="sub">Engaged sessions</div></div>
+    <div class="card"><div class="kl">Avg engagement time</div><div class="kv" id="kTime">—</div><div class="sub">Per active user</div></div>
+  </section>
+  <section class="grid two" id="charts" hidden>
+    <div class="card"><h2>Daily sessions</h2><p class="cap">GA4 sessions each day.</p><div class="chart" id="cDaily"></div></div>
+    <div class="card"><h2>Sessions by channel</h2><p class="cap">Default channel group.</p><div class="chart" id="cChan"></div></div>
+  </section>
+  <section class="grid one" id="tables" hidden>
+    <div class="card"><h2>Top pages</h2><p class="cap">By views.</p><div class="tw"><table><thead><tr><th>Page</th><th class="n">Views</th><th class="n">Users</th><th class="n">Sessions</th></tr></thead><tbody id="tPages"></tbody></table></div></div>
+    <div class="card"><h2>Source / medium</h2><p class="cap">Where sessions came from.</p><div class="tw"><table><thead><tr><th>Source / medium</th><th class="n">Sessions</th><th class="n">Users</th></tr></thead><tbody id="tSrc"></tbody></table></div></div>
+  </section>
+</main>
+<script src="vendor/d3.min.js"></script>
+<script src="nav.js"></script>
+<script>
+(() => {
+const B = window.Board, $ = B.qs;
+let DATA = null;
+function showLive(on) {
+  $("kpis").hidden = !on; $("charts").hidden = !on; $("tables").hidden = !on;
+}
+function timeTxt(sec) {
+  if (sec == null) return "—";
+  const s = Math.round(sec);
+  const m = Math.floor(s / 60);
+  return m ? m + "m " + (s % 60) + "s" : s + "s";
+}
+async function load() {
+  const range = B.range();
+  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  if (!status.google.ga4_ready) {
+    showLive(false);
+    B.empty($("gate"), status.google.connected ? "Choose a GA4 property in Settings." : "GA4 is not connected yet.", "settings.html");
+    $("cap").textContent = "Not connected";
+    return;
+  }
+  $("gate").replaceChildren();
+  const r = await fetch("api/ga4?range=" + range, {cache: "no-store"});
+  DATA = await r.json();
+  if (!r.ok) {
+    showLive(false);
+    B.empty($("gate"), DATA.error?.message || "Could not load GA4.");
+    return;
+  }
+  if (!DATA.connected) {
+    showLive(false);
+    B.empty($("gate"), DATA.message || "GA4 is not connected yet.", "settings.html");
+    return;
+  }
+  showLive(true);
+  $("cap").textContent = "Property " + DATA.property_id + " · " + DATA.start + " to " + DATA.end + (DATA.cached ? " · cached" : "");
+  $("kUsers").textContent = B.fmt(DATA.kpis.active_users);
+  $("kSess").textContent = B.fmt(DATA.kpis.sessions);
+  $("kViews").textContent = B.fmt(DATA.kpis.views);
+  $("kEng").textContent = B.pct(DATA.kpis.engagement_rate);
+  $("kTime").textContent = timeTxt(DATA.kpis.avg_engagement_seconds);
+  B.setChange($("kUsersChg"), B.chg(DATA.kpis.active_users, DATA.previous.active_users), true);
+  B.setChange($("kSessChg"), B.chg(DATA.kpis.sessions, DATA.previous.sessions), true);
+  B.setChange($("kViewsChg"), B.chg(DATA.kpis.views, DATA.previous.views), true);
+  B.lineChart($("cDaily"), DATA.daily || [], "sessions", "Daily GA4 sessions");
+  B.hbars($("cChan"), DATA.channels || [], {
+    empty: "No channel rows for this period.", label: (d) => d.channel, value: (d) => d.sessions, fmt: B.fmt,
+    hi: (d) => /organic search/i.test(d.channel), aria: "Bar chart of sessions by channel",
+  });
+  B.fillTable($("tPages"), 4, DATA.pages || [], "No pages in this period.", (row) => {
+    const tr = document.createElement("tr");
+    tr.append(B.td(row.path || row.title, "t"), B.td(B.fmt(row.views), "n"), B.td(B.fmt(row.users), "n"), B.td(B.fmt(row.sessions), "n"));
+    return tr;
+  });
+  B.fillTable($("tSrc"), 3, DATA.sources || [], "No source rows in this period.", (row) => {
+    const tr = document.createElement("tr");
+    tr.append(B.td(row.source_medium, "t"), B.td(B.fmt(row.sessions), "n"), B.td(B.fmt(row.users), "n"));
+    return tr;
+  });
+}
+B.bindRange($("range"), () => load());
+load();
+window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(() => { if (DATA && DATA.connected) load(); }, 150); });
+})();
+</script>
+</body>
+</html>

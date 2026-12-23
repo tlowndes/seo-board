@@ -4,69 +4,177 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>SEO board settings</title>
-<style>
-body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#1d1d1b;background:#faf9f5}
-@media (prefers-color-scheme:dark){body{background:#262624;color:#f0eee6}input{background:#30302e;color:#f0eee6;border-color:#555}button{background:#f0eee6;color:#262624}}
-h1{font-weight:500;font-size:26px}
-h2{font-size:16px;font-weight:600;margin:28px 0 6px}
-input{width:100%;font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}
-button{font:inherit;padding:8px 16px;border:0;border-radius:6px;background:#1d1d1b;color:#faf9f5;cursor:pointer;margin-top:10px}
-.muted{color:#777;font-size:13px}
-.ok{color:#2f7d4f}.bad{color:#b3412e}
-a{color:inherit}
-</style>
+<title>Settings · SEO board</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
-<h1>Settings</h1>
-<p><a href="./">Back to the board</a></p>
+<main>
+  <header>
+    <h1>Settings</h1>
+    <p class="take">Connect live sources here. Secrets stay on the server and are never shown in full.</p>
+  </header>
 
-<h2>Ahrefs API key</h2>
-<p id="status" class="muted">Checking…</p>
-<form id="form">
-  <label for="key">New key</label>
-  <input id="key" type="password" autocomplete="off" spellcheck="false" required>
-  <button type="submit">Save key</button>
-</form>
-<p id="msg" class="muted" role="status"></p>
-<p class="muted">The key is stored on the server only. It is never shown in full or sent back to your browser. The page shows the last four characters so you can check which key is saved.</p>
+  <section class="card stack" id="googleCard">
+    <h2>Google account (GA4 and Search Console)</h2>
+    <p class="muted" id="gStatus">Checking…</p>
+    <label class="f">OAuth client ID<input type="text" id="gid" autocomplete="off" spellcheck="false" placeholder="….apps.googleusercontent.com"></label>
+    <label class="f">OAuth client secret<input type="password" id="gsecret" autocomplete="off" spellcheck="false" placeholder="Leave blank to keep the saved secret"></label>
+    <p class="muted" id="gSecretHint"></p>
+    <div>
+      <p class="muted">OAuth redirect URI. Paste this into the Google Cloud client.</p>
+      <div class="copy">
+        <input type="text" id="redirect" readonly>
+        <button type="button" class="ghost" id="copyRedirect">Copy</button>
+      </div>
+    </div>
+    <div class="row">
+      <button type="button" id="saveGoogle">Save Google client</button>
+      <a class="btn" id="connectBtn" href="api/google/connect">Connect with Google</a>
+      <button type="button" class="ghost" id="disconnectBtn">Disconnect</button>
+    </div>
+    <label class="f">GA4 property ID<input type="text" id="ga4" autocomplete="off" placeholder="442284862 or properties/442284862"></label>
+    <label class="f" id="ga4PickWrap" hidden>Or pick a property<select id="ga4Pick"></select></label>
+    <label class="f">Search Console site URL<input type="text" id="gsc" autocomplete="off" placeholder="sc-domain:example.co.uk"></label>
+    <label class="f" id="gscPickWrap" hidden>Or pick a site<select id="gscPick"></select></label>
+    <button type="button" id="saveProps">Save property and site</button>
+    <p class="muted" id="gMsg" role="status"></p>
+  </section>
 
+  <section class="card stack">
+    <h2>Microsoft Clarity</h2>
+    <p class="muted" id="cStatus">Checking…</p>
+    <label class="f">API token<input type="password" id="ctoken" autocomplete="off" spellcheck="false" placeholder="Leave blank to keep the saved token"></label>
+    <label class="f">Project ID<input type="text" id="cproject" autocomplete="off" spellcheck="false" placeholder="From the Clarity project URL"></label>
+    <button type="button" id="saveClarity">Save Clarity</button>
+    <p class="muted">Clarity allows 10 API requests per project per day. The board caches results for 6 hours.</p>
+    <p class="muted" id="cMsg" role="status"></p>
+  </section>
+
+  <section class="card stack">
+    <h2>Ahrefs</h2>
+    <p class="muted" id="aStatus">Checking…</p>
+    <label class="f">API key (optional)<input type="password" id="akey" autocomplete="off" spellcheck="false"></label>
+    <button type="button" id="saveAhrefs">Save Ahrefs key</button>
+    <p class="muted">Optional. Used only for Domain Rating. The board works without it. After saving, only the last four characters are shown.</p>
+    <p class="muted" id="aMsg" role="status"></p>
+  </section>
+</main>
+<script src="nav.js"></script>
 <script>
-const status = document.getElementById('status');
-const msg = document.getElementById('msg');
-const keyInput = document.getElementById('key');
+(() => {
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const googleFlash = {
+  connected: "Google is connected.",
+  denied: "Google connection was cancelled.",
+  state: "The Google sign-in check failed. Try Connect with Google again.",
+  error: "Could not finish connecting Google. Check the client ID, secret and redirect URI.",
+};
 
-function describe(j) {
-  return j.ahrefs_key_set ? 'Key saved (ends ' + j.ahrefs_key_hint + ').' : 'No key saved yet.';
+function setMsg(id, text, ok) {
+  const el = $(id);
+  el.className = ok === true ? "ok" : ok === false ? "bad" : "muted";
+  el.textContent = text;
+}
+
+async function api(path, opt) {
+  const r = await fetch(path, Object.assign({cache: "no-store"}, opt || {}));
+  const j = await r.json().catch(() => ({}));
+  return {r, j};
+}
+
+function fill(j) {
+  $("gStatus").textContent = j.google_connected
+    ? ("Connected" + (j.google_email ? " as " + j.google_email : "") + ".")
+    : (j.google_client_id_set && j.google_client_secret_set ? "Client saved. Connect with Google to finish." : "Not connected.");
+  $("gSecretHint").textContent = j.google_client_secret_set ? "Secret saved (ends " + j.google_client_secret_hint + ")." : "No client secret saved yet.";
+  if (j.google_client_id) $("gid").value = j.google_client_id;
+  $("redirect").value = j.google_redirect_uri || "";
+  $("ga4").value = j.ga4_property_id || "";
+  $("gsc").value = j.gsc_site_url || "";
+  $("connectBtn").hidden = !(j.google_client_id_set && j.google_client_secret_set);
+  $("disconnectBtn").hidden = !j.google_connected;
+  $("cStatus").textContent = j.clarity_token_set ? "Token saved (ends " + j.clarity_token_hint + ")." : "No Clarity token saved yet.";
+  $("cproject").value = j.clarity_project_id || "";
+  $("aStatus").textContent = j.ahrefs_key_set ? "Key saved (ends " + j.ahrefs_key_hint + ")." : "No Ahrefs key saved. This is optional.";
 }
 
 async function refresh() {
-  const r = await fetch('api/settings', {cache: 'no-store'});
-  status.textContent = describe(await r.json());
+  const {j} = await api("api/settings");
+  fill(j);
+  if (j.google_connected) {
+    const props = await api("api/google/properties");
+    if (props.j.connected) {
+      const ga = $("ga4Pick");
+      ga.replaceChildren(new Option("Choose a property", ""));
+      (props.j.properties || []).forEach((p) => ga.append(new Option((p.account ? p.account + " · " : "") + p.name + " (" + p.id + ")", p.id)));
+      $("ga4PickWrap").hidden = !(props.j.properties || []).length;
+      const gs = $("gscPick");
+      gs.replaceChildren(new Option("Choose a site", ""));
+      (props.j.sites || []).forEach((s) => gs.append(new Option(s.url, s.url)));
+      $("gscPickWrap").hidden = !(props.j.sites || []).length;
+    }
+  }
 }
 
-document.getElementById('form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  msg.className = 'muted';
-  msg.textContent = 'Saving…';
-  const r = await fetch('api/settings', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ahrefs_key: keyInput.value}),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    msg.className = 'bad';
-    msg.textContent = (j.error && j.error.message) || 'Could not save.';
-    return;
+$("copyRedirect").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("redirect").value);
+    $("copyRedirect").textContent = "Copied";
+    setMsg("gMsg", "Redirect URI copied.", true);
+    setTimeout(() => { $("copyRedirect").textContent = "Copy"; }, 1600);
   }
-  keyInput.value = '';
-  msg.className = 'ok';
-  msg.textContent = 'Saved.';
-  status.textContent = describe(j);
+  catch { $("redirect").select(); setMsg("gMsg", "Select the URI and copy it.", false); }
+});
+$("saveGoogle").addEventListener("click", async () => {
+  setMsg("gMsg", "Saving…");
+  const body = {google_client_id: $("gid").value};
+  if ($("gsecret").value) body.google_client_secret = $("gsecret").value;
+  const {r, j} = await api("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) return setMsg("gMsg", j.error?.message || "Could not save.", false);
+  $("gsecret").value = "";
+  fill(j);
+  setMsg("gMsg", "Saved.", true);
+});
+$("saveProps").addEventListener("click", async () => {
+  const {r, j} = await api("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+    ga4_property_id: $("ga4").value, gsc_site_url: $("gsc").value,
+  })});
+  if (!r.ok) return setMsg("gMsg", j.error?.message || "Could not save.", false);
+  fill(j);
+  setMsg("gMsg", "Property and site saved.", true);
+});
+$("ga4Pick").addEventListener("change", () => { if ($("ga4Pick").value) $("ga4").value = $("ga4Pick").value; });
+$("gscPick").addEventListener("change", () => { if ($("gscPick").value) $("gsc").value = $("gscPick").value; });
+$("disconnectBtn").addEventListener("click", async () => {
+  const {r, j} = await api("api/google/disconnect", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  if (!r.ok) return setMsg("gMsg", j.error?.message || "Could not disconnect.", false);
+  fill(j);
+  $("ga4PickWrap").hidden = true;
+  $("gscPickWrap").hidden = true;
+  setMsg("gMsg", "Google disconnected.", true);
+});
+$("saveClarity").addEventListener("click", async () => {
+  const body = {clarity_project_id: $("cproject").value};
+  if ($("ctoken").value) body.clarity_token = $("ctoken").value;
+  const {r, j} = await api("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) return setMsg("cMsg", j.error?.message || "Could not save.", false);
+  $("ctoken").value = "";
+  fill(j);
+  setMsg("cMsg", "Saved.", true);
+});
+$("saveAhrefs").addEventListener("click", async () => {
+  const {r, j} = await api("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ahrefs_key: $("akey").value})});
+  if (!r.ok) return setMsg("aMsg", j.error?.message || "Could not save.", false);
+  $("akey").value = "";
+  fill(j);
+  setMsg("aMsg", "Saved.", true);
 });
 
+if (googleFlash[params.get("google")]) setMsg("gMsg", googleFlash[params.get("google")], params.get("google") === "connected");
 refresh();
+})();
 </script>
 </body>
 </html>

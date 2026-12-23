@@ -5,3 +5,4 @@ preview/
 __pycache__/
 shares/
 data/
+.coverage

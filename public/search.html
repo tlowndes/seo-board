@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Search · SEO board</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Search</h1>
+    <p class="take">Live Search Console figures. Recent days can lag by a couple of days.</p>
+  </header>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <p class="cap" id="cap" style="margin:0">Search Console</p>
+      <div class="range" id="range">
+        <button type="button" class="ghost" data-range="7d">7 days</button>
+        <button type="button" class="ghost" data-range="28d">28 days</button>
+        <button type="button" class="ghost" data-range="90d">90 days</button>
+      </div>
+    </div>
+  </div>
+  <div id="gate"></div>
+  <section class="kpis" id="kpis" hidden>
+    <div class="card"><div class="kl">Clicks</div><div class="kv" id="kClicks">—</div><div class="sub" id="kClicksChg">—</div></div>
+    <div class="card"><div class="kl">Impressions</div><div class="kv" id="kImpr">—</div><div class="sub" id="kImprChg">—</div></div>
+    <div class="card"><div class="kl">Average CTR</div><div class="kv" id="kCtr">—</div><div class="sub" id="kCtrChg">—</div></div>
+    <div class="card"><div class="kl">Average position</div><div class="kv" id="kPos">—</div><div class="sub" id="kPosChg">—</div></div>
+  </section>
+  <section class="card" id="chartCard" hidden>
+    <h2>Daily clicks</h2><p class="cap">Clicks from Google Search each day.</p><div class="chart" id="cClicks"></div>
+  </section>
+  <section class="grid one" id="tables" hidden>
+    <div class="card"><h2>Top search queries</h2><p class="cap">By clicks.</p><div class="tw"><table><thead><tr><th>Query</th><th class="n">Clicks</th><th class="n">Impr.</th><th class="n">CTR</th><th class="n">Pos.</th></tr></thead><tbody id="tQueries"></tbody></table></div></div>
+    <div class="card"><h2>Top pages</h2><p class="cap">By clicks.</p><div class="tw"><table><thead><tr><th>Page</th><th class="n">Clicks</th><th class="n">Impr.</th><th class="n">CTR</th><th class="n">Pos.</th></tr></thead><tbody id="tPages"></tbody></table></div></div>
+  </section>
+</main>
+<script src="vendor/d3.min.js"></script>
+<script src="nav.js"></script>
+<script>
+(() => {
+const B = window.Board, $ = B.qs;
+let DATA = null;
+function showLive(on) { $("kpis").hidden = !on; $("chartCard").hidden = !on; $("tables").hidden = !on; }
+async function load() {
+  const range = B.range();
+  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  if (!status.google.gsc_ready) {
+    showLive(false);
+    B.empty($("gate"), status.google.connected ? "Choose a Search Console site in Settings." : "Search Console is not connected yet.", "settings.html");
+    $("cap").textContent = "Not connected";
+    return;
+  }
+  $("gate").replaceChildren();
+  const res = await fetch("api/gsc?range=" + range, {cache: "no-store"});
+  DATA = await res.json();
+  if (!res.ok) {
+    showLive(false);
+    B.empty($("gate"), DATA.error?.message || "Could not load Search Console.");
+    return;
+  }
+  if (!DATA.connected) {
+    showLive(false);
+    B.empty($("gate"), DATA.message || "Search Console is not connected yet.", "settings.html");
+    return;
+  }
+  showLive(true);
+  $("cap").textContent = DATA.site_url + " · " + DATA.start + " to " + DATA.end + (DATA.cached ? " · cached" : "");
+  $("kClicks").textContent = B.fmt(DATA.kpis.clicks);
+  $("kImpr").textContent = B.fmt(DATA.kpis.impressions);
+  $("kCtr").textContent = B.pct(DATA.kpis.ctr);
+  $("kPos").textContent = DATA.kpis.position == null ? "—" : String(DATA.kpis.position);
+  B.setChange($("kClicksChg"), B.chg(DATA.kpis.clicks, DATA.previous.clicks), true);
+  B.setChange($("kImprChg"), B.chg(DATA.kpis.impressions, DATA.previous.impressions), true);
+  B.setChange($("kCtrChg"), B.chg(DATA.kpis.ctr, DATA.previous.ctr), true);
+  const posChg = DATA.kpis.position == null || DATA.previous.position == null ? null : Math.round((DATA.kpis.position - DATA.previous.position) * 10) / 10;
+  $("kPosChg").classList.remove("good", "bad");
+  $("kPosChg").textContent = posChg == null ? "no earlier period" : ((posChg > 0 ? "+" : "") + posChg + " places");
+  if (posChg) $("kPosChg").classList.add(posChg < 0 ? "good" : "bad");
+  B.lineChart($("cClicks"), DATA.daily || [], "clicks", "Daily search clicks");
+  const row = (r, key) => {
+    const tr = document.createElement("tr");
+    tr.append(B.td(r[key], "t"), B.td(B.fmt(r.clicks), "n"), B.td(B.fmt(r.impressions), "n"), B.td(B.pct(r.ctr), "n"), B.td(r.position == null ? "" : String(r.position), "n"));
+    return tr;
+  };
+  B.fillTable($("tQueries"), 5, DATA.queries || [], "No queries in this period.", (r) => row(r, "query"));
+  B.fillTable($("tPages"), 5, DATA.pages || [], "No pages in this period.", (r) => row(r, "page"));
+}
+B.bindRange($("range"), () => load());
+load();
+window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(() => { if (DATA && DATA.connected) B.lineChart($("cClicks"), DATA.daily || [], "clicks", "Daily search clicks"); }, 150); });
+})();
+</script>
+</body>
+</html>
