@@ -54,7 +54,7 @@ function setStatus(text, kind) {
 }
 
 function reportHref(name, download) {
-  const path = "api/reports/" + encodeURIComponent(name);
+  const path = B.api("/reports/" + encodeURIComponent(name));
   return download ? path + "?download=1" : path;
 }
 
@@ -92,7 +92,7 @@ function render(data) {
   $("packs").hidden = empty || !packs.length;
   $("earlier").hidden = empty || !earlier.length;
   if (empty) {
-    B.empty($("gate"), "No PDFs yet. When n8n writes a monthly pack, it will appear here.");
+    B.empty($("gate"), "No PDFs yet for " + B.siteLabel() + ". When n8n writes a monthly pack, it will appear here.");
     $("packs").replaceChildren();
     $("earlierList").replaceChildren();
     return;
@@ -132,7 +132,7 @@ function applyGenerateState(configured) {
 }
 
 async function loadReports() {
-  const res = await fetch("api/reports", {cache: "no-store"});
+  const res = await fetch(B.api("/reports"), {cache: "no-store"});
   const data = await res.json();
   if (!res.ok) {
     B.empty($("gate"), data.error?.message || data.error || "Could not load reports.");
@@ -184,7 +184,7 @@ async function generate() {
   try {
     const current = await loadReports();
     baseline = current ? newestStamp(current) : "";
-    const res = await fetch("api/reports/generate", {
+    const res = await fetch(B.api("/reports/generate"), {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: "{}",
@@ -212,7 +212,7 @@ async function generate() {
 }
 
 $("genBtn").addEventListener("click", generate);
-loadReports().catch(() => {
+B.ready.then(() => loadReports()).catch(() => {
   B.empty($("gate"), "Could not load reports.");
 });
 })();

@@ -12,7 +12,7 @@
 <main>
   <header>
     <h1>Search</h1>
-    <p class="take">Live Search Console figures. Recent days can lag by a couple of days.</p>
+    <p class="take">Live Search Console figures for <span data-site-label>this website</span>. Recent days can lag by a couple of days.</p>
   </header>
   <div class="card">
     <div class="row" style="justify-content:space-between">
@@ -48,15 +48,15 @@ let DATA = null;
 function showLive(on) { $("kpis").hidden = !on; $("chartCard").hidden = !on; $("tables").hidden = !on; }
 async function load() {
   const range = B.range();
-  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  const status = await fetch(B.api("/status"), {cache: "no-store"}).then((r) => r.json());
   if (!status.google.gsc_ready) {
     showLive(false);
-    B.empty($("gate"), status.google.connected ? "Choose a Search Console site in Settings." : "Search Console is not connected yet.", "settings.html");
+    B.empty($("gate"), status.google.connected ? "Choose a Search Console site in Settings." : "Search Console is not connected yet.", B.pageUrl("settings.html"));
     $("cap").textContent = "Not connected";
     return;
   }
   $("gate").replaceChildren();
-  const res = await fetch("api/gsc?range=" + range, {cache: "no-store"});
+  const res = await fetch(B.api("/gsc?range=" + range), {cache: "no-store"});
   DATA = await res.json();
   if (!res.ok) {
     showLive(false);
@@ -65,7 +65,7 @@ async function load() {
   }
   if (!DATA.connected) {
     showLive(false);
-    B.empty($("gate"), DATA.message || "Search Console is not connected yet.", "settings.html");
+    B.empty($("gate"), DATA.message || "Search Console is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   showLive(true);
@@ -90,8 +90,10 @@ async function load() {
   B.fillTable($("tQueries"), 5, DATA.queries || [], "No queries in this period.", (r) => row(r, "query"));
   B.fillTable($("tPages"), 5, DATA.pages || [], "No pages in this period.", (r) => row(r, "page"));
 }
-B.bindRange($("range"), () => load());
-load();
+B.ready.then(() => {
+  B.bindRange($("range"), () => load());
+  load();
+});
 window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(() => { if (DATA && DATA.connected) B.lineChart($("cClicks"), DATA.daily || [], "clicks", "Daily search clicks"); }, 150); });
 })();
 </script>

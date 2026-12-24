@@ -184,7 +184,7 @@ function rankedRows(rows, mode, metric) {
   return list.sort((a, b) => Number(b[metric] || 0) - Number(a[metric] || 0));
 }
 function disconnected(card, text) {
-  B.empty(card, text || "Connect in Settings.", "settings.html");
+  B.empty(card, text || "Connect in Settings.", B.pageUrl("settings.html"));
 }
 function tableWrap(headers, rows, empty, rowFn) {
   const wrap = el("div", "tw");
@@ -225,10 +225,10 @@ function renderStatus(body) {
     return;
   }
   row.append(
-    pill("GA4", STATUS.google.ga4_ready, STATUS.google.ga4_ready ? "traffic.html" : "settings.html"),
-    pill("Search Console", STATUS.google.gsc_ready, STATUS.google.gsc_ready ? "search.html" : "settings.html"),
-    pill("Clarity", STATUS.clarity.connected, STATUS.clarity.connected ? "clarity.html" : "settings.html"),
-    pill("Ahrefs", STATUS.ahrefs.connected, "settings.html"),
+    pill("GA4", STATUS.google.ga4_ready, STATUS.google.ga4_ready ? B.pageUrl("traffic.html") : B.pageUrl("settings.html")),
+    pill("Search Console", STATUS.google.gsc_ready, STATUS.google.gsc_ready ? B.pageUrl("search.html") : B.pageUrl("settings.html")),
+    pill("Clarity", STATUS.clarity.connected, STATUS.clarity.connected ? B.pageUrl("clarity.html") : B.pageUrl("settings.html")),
+    pill("Ahrefs", STATUS.ahrefs.connected, B.pageUrl("settings.html")),
   );
   body.append(row);
 }
@@ -346,7 +346,7 @@ function renderSearchChart(body) {
   const chart = el("div", "chart");
   body.append(chart);
   if (!GSC || !GSC.connected) {
-    B.empty(chart, "Search Console is not connected yet.", "settings.html");
+    B.empty(chart, "Search Console is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   Charts.lineChart(chart, {current: GSC.daily || [], previous: GSC.previous_daily || []}, {
@@ -363,7 +363,7 @@ function renderTrendChart(body) {
   body.append(chart);
   if (TREND_MODE === "clicks_sessions") {
     if ((!GSC || !GSC.connected) && (!GA4 || !GA4.connected)) {
-      B.empty(chart, "Search Console and GA4 are not connected yet.", "settings.html");
+      B.empty(chart, "Search Console and GA4 are not connected yet.", B.pageUrl("settings.html"));
       return;
     }
     const gscDays = (GSC && GSC.connected && GSC.daily) || [];
@@ -387,7 +387,7 @@ function renderTrendChart(body) {
     return;
   }
   if (!GSC || !GSC.connected) {
-    B.empty(chart, "Search Console is not connected yet.", "settings.html");
+    B.empty(chart, "Search Console is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   Charts.lineChart(chart, {current: GSC.daily || [], previous: GSC.previous_daily || []}, {
@@ -415,7 +415,7 @@ function renderTrafficChart(body) {
   const chart = el("div", "chart");
   body.append(chart);
   if (!GA4 || !GA4.connected) {
-    B.empty(chart, "GA4 is not connected yet.", "settings.html");
+    B.empty(chart, "GA4 is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   Charts.lineChart(chart, {current: GA4.daily || [], previous: GA4.previous_daily || []}, {
@@ -531,12 +531,12 @@ function renderClarityPages(body) {
 function renderQuickLinks(body) {
   const grid = el("div", "quick-links");
   [
-    ["traffic.html", "Traffic"],
-    ["search.html", "Search"],
-    ["reports.html", "Reports"],
-    ["clarity.html", "Heatmaps & UX"],
-    ["tools.html", "Tools"],
-    ["settings.html", "Settings"],
+    [B.pageUrl("traffic.html"), "Traffic"],
+    [B.pageUrl("search.html"), "Search"],
+    [B.pageUrl("reports.html"), "Reports"],
+    [B.pageUrl("clarity.html"), "Heatmaps & UX"],
+    [B.pageUrl("tools.html"), "Tools"],
+    [B.pageUrl("settings.html"), "Settings"],
     ["https://analytics.google.com/analytics/web/", "Open GA4"],
     ["https://search.google.com/search-console", "Open Search Console"],
   ].forEach(([href, label]) => {
@@ -617,7 +617,7 @@ function renderAhrefs(body) {
     err.hidden = true;
     btn.disabled = true;
     try {
-      const r = await fetch("api/dr?domains=" + encodeURIComponent(list.join(",")), {cache: "no-store"});
+      const r = await fetch(B.api("/dr?domains=" + encodeURIComponent(list.join(","))), {cache: "no-store"});
       const payload = await r.json();
       if (!r.ok) throw new Error(payload.error?.message || "Lookup failed.");
       DR = payload.domain_rating.targets.map((t) => ({domain: t.target, dr: t.domain_rating, label: t.target, value: t.domain_rating}));
@@ -730,7 +730,10 @@ function updateTake() {
   const bits = [];
   if (GSC && GSC.connected) bits.push(B.fmt(GSC.kpis.clicks) + " search clicks");
   if (GA4 && GA4.connected) bits.push(B.fmt(GA4.kpis.active_users) + " active users");
-  $("take").textContent = bits.length ? bits.join(" · ") + "." : "Connect Google, Clarity or Ahrefs in Settings to see live figures. Nothing here is estimated.";
+  const site = B.siteLabel();
+  $("take").textContent = bits.length
+    ? (site ? site + " · " : "") + bits.join(" · ") + "."
+    : (site ? site + ". " : "") + "Connect Google, Clarity or Ahrefs in Settings to see live figures. Nothing here is estimated.";
 }
 
 function fillAddList() {
@@ -790,7 +793,7 @@ function scheduleSave() {
 async function saveLayout() {
   setSave("Saving…");
   try {
-    const r = await fetch("api/dashboard/layout", {
+    const r = await fetch(B.api("/dashboard/layout"), {
       method: "PUT",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload()),
@@ -878,7 +881,7 @@ function onDragEnd() {
 
 async function loadLayout() {
   try {
-    const r = await fetch("api/dashboard/layout", {cache: "no-store"});
+    const r = await fetch(B.api("/dashboard/layout"), {cache: "no-store"});
     const body = await r.json();
     if (r.ok && body && Array.isArray(body.widgets)) {
       const known = new Set(CATALOGUE.map((row) => row[0]));
@@ -893,11 +896,11 @@ async function loadLayout() {
 async function loadData() {
   const range = B.range();
   $("rangeCap").textContent = "Showing the last " + range.replace("d", "") + " days for Search Console and GA4. Clarity covers the last 3 days.";
-  STATUS = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  STATUS = await fetch(B.api("/status"), {cache: "no-store"}).then((r) => r.json());
   const jobs = [
-    STATUS.google.ga4_ready ? fetch("api/ga4?range=" + range, {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
-    STATUS.google.gsc_ready ? fetch("api/gsc?range=" + range, {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
-    STATUS.clarity.connected ? fetch("api/clarity?days=3", {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
+    STATUS.google.ga4_ready ? fetch(B.api("/ga4?range=" + range), {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
+    STATUS.google.gsc_ready ? fetch(B.api("/gsc?range=" + range), {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
+    STATUS.clarity.connected ? fetch(B.api("/clarity?days=3"), {cache: "no-store"}).then((r) => r.json()) : Promise.resolve({connected: false}),
   ];
   [GA4, GSC, CLARITY] = await Promise.all(jobs);
   render();
@@ -944,7 +947,7 @@ $("btnPrint").addEventListener("click", () => window.print());
 $("btnSnap").addEventListener("click", () => {
   const doc = document.documentElement.cloneNode(true);
   doc.classList.remove("dash-wide");
-  doc.querySelectorAll("script, .export, .dash-actions, .edit-bar, form.site, .top, .drawer, .scrim, .foot, .widget-toolbar, .widget-panel").forEach((n) => n.remove());
+  doc.querySelectorAll("script, .export, .dash-actions, .edit-bar, form.site, .top, .side, .drawer, .scrim, .site-modal, .foot, .widget-toolbar, .widget-panel").forEach((n) => n.remove());
   const stamp = new Date().toISOString().slice(0, 10);
   const blob = new Blob(["<!doctype html>\n" + doc.outerHTML], {type: "text/html"});
   const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(blob), download: "seo-board-" + stamp + ".html"});
@@ -956,6 +959,7 @@ B.bindRange($("range"), () => loadData());
 window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(render, 150); });
 
 (async () => {
+  await B.ready;
   if (readWidePref()) applyWideView(true, false);
   else syncWideButton();
   await loadLayout();

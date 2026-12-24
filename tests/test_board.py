@@ -533,8 +533,11 @@ class ReportsStoreTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.reports = os.path.join(self.tmp.name, "reports")
+        self.data = os.path.join(self.tmp.name, "data")
         os.makedirs(self.reports)
+        os.makedirs(self.data)
         os.environ["REPORTS_DIR"] = self.reports
+        os.environ["SEO_BOARD_DATA"] = self.data
         os.environ.pop("N8N_PDF_WEBHOOK_URL", None)
         os.environ.pop("N8N_PDF_WEBHOOK_SECRET", None)
 

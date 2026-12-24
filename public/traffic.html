@@ -12,7 +12,7 @@
 <main>
   <header>
     <h1>Traffic</h1>
-    <p class="take">Live Google Analytics 4 figures for the selected period.</p>
+    <p class="take">Live Google Analytics 4 figures for <span data-site-label>this website</span> in the selected period.</p>
   </header>
   <div class="card">
     <div class="row" style="justify-content:space-between">
@@ -58,15 +58,15 @@ function timeTxt(sec) {
 }
 async function load() {
   const range = B.range();
-  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  const status = await fetch(B.api("/status"), {cache: "no-store"}).then((r) => r.json());
   if (!status.google.ga4_ready) {
     showLive(false);
-    B.empty($("gate"), status.google.connected ? "Choose a GA4 property in Settings." : "GA4 is not connected yet.", "settings.html");
+    B.empty($("gate"), status.google.connected ? "Choose a GA4 property in Settings." : "GA4 is not connected yet.", B.pageUrl("settings.html"));
     $("cap").textContent = "Not connected";
     return;
   }
   $("gate").replaceChildren();
-  const r = await fetch("api/ga4?range=" + range, {cache: "no-store"});
+  const r = await fetch(B.api("/ga4?range=" + range), {cache: "no-store"});
   DATA = await r.json();
   if (!r.ok) {
     showLive(false);
@@ -75,7 +75,7 @@ async function load() {
   }
   if (!DATA.connected) {
     showLive(false);
-    B.empty($("gate"), DATA.message || "GA4 is not connected yet.", "settings.html");
+    B.empty($("gate"), DATA.message || "GA4 is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   showLive(true);
@@ -104,8 +104,10 @@ async function load() {
     return tr;
   });
 }
-B.bindRange($("range"), () => load());
-load();
+B.ready.then(() => {
+  B.bindRange($("range"), () => load());
+  load();
+});
 window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(() => { if (DATA && DATA.connected) load(); }, 150); });
 })();
 </script>

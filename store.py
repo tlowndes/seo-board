@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import stat
 import threading
 from datetime import datetime, timezone
@@ -54,7 +55,24 @@ SECRET_KEYS = (
     "google_refresh_token",
     "google_access_token",
     "clarity_token",
+    "n8n_pdf_webhook_secret",
 )
+
+DEFAULT_SITE_SLUG = "tomlowndes"
+DEFAULT_SITE_NAME = "Tom Lowndes"
+DEFAULT_SITE_DOMAIN = "tomlowndes.co.uk"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+RESERVED_SLUGS = frozenset({
+    "api", "sites", "cache", "shares", "reports", "default", "admin",
+    "static", "public", "s", "data", "oauth",
+})
+LEGACY_FILES = (
+    "settings.json",
+    "dashboard.json",
+    "clarity_cache.json",
+    "clarity_quota.json",
+)
+SITE_JSON_FILES = LEGACY_FILES
 
 
 def data_dir():
@@ -67,6 +85,340 @@ def shares_dir():
 
 def reports_dir():
     return os.environ.get("REPORTS_DIR", "/reports")
+
+
+def sites_path():
+    return os.path.join(data_dir(), "sites.json")
+
+
+def sites_root():
+    return os.path.join(data_dir(), "sites")
+
+
+def valid_slug(slug):
+    if not isinstance(slug, str) or not slug:
+        return False
+    if slug in RESERVED_SLUGS:
+        return False
+    if ".." in slug or "/" in slug or "\\" in slug or "\x00" in slug:
+        return False
+    return bool(SLUG_RE.fullmatch(slug))
+
+
+class SiteError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _strip_domain(value):
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if text.startswith("sc-domain:"):
+        text = text.split(":", 1)[1].strip()
+    text = re.sub(r"^https?://", "", text)
+    text = text.split("/")[0].split("?")[0].split("#")[0]
+    if text.startswith("www."):
+        text = text[4:]
+    text = text.rstrip(".")
+    return text
+
+
+def slugify_name(name):
+    text = str(name or "").strip().lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    text = text[:40].strip("-")
+    if not text or not valid_slug(text):
+        return ""
+    return text
+
+
+def _legacy_settings():
+    path = os.path.join(data_dir(), "settings.json")
+    data = read_json(path, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _copy_file(src, dest, mode=0o600):
+    if not os.path.isfile(src):
+        return
+    folder = os.path.dirname(dest)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    if os.path.exists(dest):
+        return
+    shutil.copy2(src, dest)
+    try:
+        os.chmod(dest, mode)
+    except OSError:
+        pass
+
+
+def _copy_tree(src, dest):
+    if not os.path.isdir(src):
+        return
+    os.makedirs(dest, exist_ok=True)
+    for name in os.listdir(src):
+        from_path = os.path.join(src, name)
+        to_path = os.path.join(dest, name)
+        if os.path.isdir(from_path) and not os.path.islink(from_path):
+            _copy_tree(from_path, to_path)
+        elif os.path.isfile(from_path) and not os.path.exists(to_path):
+            shutil.copy2(from_path, to_path)
+            try:
+                os.chmod(to_path, 0o600)
+            except OSError:
+                pass
+
+
+def _default_registry(domain=None):
+    return {
+        "default_site": DEFAULT_SITE_SLUG,
+        "sites": [{
+            "slug": DEFAULT_SITE_SLUG,
+            "name": DEFAULT_SITE_NAME,
+            "domain": domain or DEFAULT_SITE_DOMAIN,
+            "created_at": _now_iso(),
+        }],
+    }
+
+
+def _migrate_legacy_into(slug):
+    dest = os.path.join(sites_root(), slug)
+    if not valid_slug(slug) or not _inside_dir(dest, sites_root()):
+        return
+    os.makedirs(dest, exist_ok=True)
+    for name in LEGACY_FILES:
+        _copy_file(os.path.join(data_dir(), name), os.path.join(dest, name), 0o600)
+    _copy_tree(os.path.join(data_dir(), "cache"), os.path.join(dest, "cache"))
+
+
+def ensure_sites():
+    """Create the site registry and migrate legacy flat files without deleting them."""
+    with _lock:
+        _ensure_data()
+        os.makedirs(sites_root(), exist_ok=True)
+        registry_file = sites_path()
+        if not os.path.exists(registry_file):
+            legacy = _legacy_settings()
+            domain = _strip_domain(legacy.get("gsc_site_url")) or DEFAULT_SITE_DOMAIN
+            registry = _default_registry(domain)
+            atomic_write(registry_file, registry, 0o600)
+            _migrate_legacy_into(DEFAULT_SITE_SLUG)
+        registry = _read_registry_unlocked()
+        default = registry.get("default_site") or DEFAULT_SITE_SLUG
+        if not valid_slug(default):
+            default = DEFAULT_SITE_SLUG
+            registry["default_site"] = default
+        sites = registry.get("sites") if isinstance(registry.get("sites"), list) else []
+        cleaned = []
+        seen = set()
+        for item in sites:
+            if not isinstance(item, dict):
+                continue
+            slug = str(item.get("slug") or "").strip()
+            if not valid_slug(slug) or slug in seen:
+                continue
+            seen.add(slug)
+            cleaned.append({
+                "slug": slug,
+                "name": str(item.get("name") or slug).strip() or slug,
+                "domain": _strip_domain(item.get("domain")),
+                "created_at": str(item.get("created_at") or _now_iso()),
+            })
+        if default not in seen:
+            cleaned.insert(0, {
+                "slug": default if valid_slug(default) else DEFAULT_SITE_SLUG,
+                "name": DEFAULT_SITE_NAME,
+                "domain": DEFAULT_SITE_DOMAIN,
+                "created_at": _now_iso(),
+            })
+            default = cleaned[0]["slug"]
+            registry["default_site"] = default
+        registry["sites"] = cleaned
+        for item in cleaned:
+            folder = site_dir(item["slug"], ensure=False)
+            os.makedirs(folder, exist_ok=True)
+            os.makedirs(os.path.join(folder, "cache"), exist_ok=True)
+        return registry
+
+
+def _read_registry_unlocked():
+    data = read_json(sites_path(), None)
+    if not isinstance(data, dict):
+        return _default_registry()
+    return data
+
+
+def load_registry():
+    ensure_sites()
+    with _lock:
+        return _read_registry_unlocked()
+
+
+def default_site():
+    registry = load_registry()
+    slug = str(registry.get("default_site") or DEFAULT_SITE_SLUG)
+    return slug if valid_slug(slug) else DEFAULT_SITE_SLUG
+
+
+def list_sites():
+    registry = load_registry()
+    return {
+        "default_site": default_site(),
+        "sites": [dict(item) for item in registry.get("sites") or []],
+    }
+
+
+def get_site(slug):
+    if not valid_slug(slug):
+        return None
+    for item in list_sites()["sites"]:
+        if item["slug"] == slug:
+            return dict(item)
+    return None
+
+
+def resolve_site(slug, explicit=False):
+    """Return a known site slug.
+
+    When explicit is True, a missing or invalid slug raises SiteError
+    instead of falling back to the default site.
+    """
+    ensure_sites()
+    if slug is None or str(slug).strip() == "":
+        if explicit:
+            raise SiteError(400, "Choose a website.")
+        return default_site()
+    text = str(slug).strip()
+    if not valid_slug(text):
+        raise SiteError(400, "That website name is not valid.")
+    if not get_site(text):
+        raise SiteError(404, "That website was not found.")
+    return text
+
+
+def site_dir(slug=None, ensure=True):
+    if ensure:
+        ensure_sites()
+    resolved = slug if slug else default_site()
+    if not valid_slug(resolved):
+        raise SiteError(400, "That website name is not valid.")
+    root = sites_root()
+    path = os.path.join(root, resolved)
+    if not _inside_dir(path, root):
+        raise SiteError(400, "That website name is not valid.")
+    if ensure:
+        os.makedirs(path, exist_ok=True)
+        cache = os.path.join(path, "cache")
+        os.makedirs(cache, exist_ok=True)
+        if not _inside_dir(cache, path):
+            raise SiteError(400, "That website name is not valid.")
+    return path
+
+
+def _save_registry(registry):
+    atomic_write(sites_path(), registry, 0o600)
+
+
+def create_site(name, domain="", slug=None):
+    ensure_sites()
+    label = str(name or "").strip()
+    if not label:
+        raise SiteError(400, "Enter a website name.")
+    if len(label) > 80:
+        raise SiteError(400, "Website names can be at most 80 characters.")
+    host = _strip_domain(domain)
+    wanted = str(slug or "").strip() or slugify_name(label) or slugify_name(host)
+    if not wanted:
+        raise SiteError(400, "Enter a short website id using lowercase letters, numbers and hyphens.")
+    if not valid_slug(wanted):
+        raise SiteError(400, "That website id is not valid.")
+    with _lock:
+        registry = _read_registry_unlocked()
+        existing = {item.get("slug") for item in registry.get("sites") or []}
+        final = wanted
+        n = 2
+        while final in existing:
+            suffix = "-%d" % n
+            final = (wanted[: max(1, 40 - len(suffix))] + suffix)
+            n += 1
+            if n > 99:
+                raise SiteError(400, "Could not create a unique website id.")
+        if not valid_slug(final):
+            raise SiteError(400, "That website id is not valid.")
+        item = {
+            "slug": final,
+            "name": label,
+            "domain": host,
+            "created_at": _now_iso(),
+        }
+        registry.setdefault("sites", []).append(item)
+        _save_registry(registry)
+        folder = site_dir(final)
+        os.makedirs(os.path.join(folder, "cache"), exist_ok=True)
+        return dict(item)
+
+
+def update_site(slug, name=None, domain=None):
+    resolved = resolve_site(slug, explicit=True)
+    with _lock:
+        registry = _read_registry_unlocked()
+        found = None
+        for item in registry.get("sites") or []:
+            if item.get("slug") == resolved:
+                found = item
+                break
+        if not found:
+            raise SiteError(404, "That website was not found.")
+        if name is not None:
+            label = str(name).strip()
+            if not label:
+                raise SiteError(400, "Enter a website name.")
+            if len(label) > 80:
+                raise SiteError(400, "Website names can be at most 80 characters.")
+            found["name"] = label
+        if domain is not None:
+            found["domain"] = _strip_domain(domain)
+        _save_registry(registry)
+        return dict(found)
+
+
+def delete_site(slug):
+    resolved = resolve_site(slug, explicit=True)
+    registry = load_registry()
+    if resolved == registry.get("default_site"):
+        raise SiteError(400, "The default website cannot be deleted.")
+    sites = registry.get("sites") or []
+    if len(sites) <= 1:
+        raise SiteError(400, "The last remaining website cannot be deleted.")
+    with _lock:
+        registry = _read_registry_unlocked()
+        registry["sites"] = [item for item in registry.get("sites") or [] if item.get("slug") != resolved]
+        _save_registry(registry)
+        folder = os.path.join(sites_root(), resolved)
+        if valid_slug(resolved) and _inside_dir(folder, sites_root()) and os.path.isdir(folder):
+            shutil.rmtree(folder)
+    return list_sites()
+
+
+def reports_dir_for_site(slug=None):
+    resolved = resolve_site(slug, explicit=slug is not None and str(slug).strip() != "")
+    root = reports_dir()
+    if not root:
+        return ""
+    if resolved == default_site():
+        return root
+    path = os.path.join(root, resolved)
+    if not _inside_dir(path, root):
+        raise SiteError(400, "That website name is not valid.")
+    return path
 
 
 REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.pdf$")
@@ -156,9 +508,17 @@ def _report_sort(items):
     return items
 
 
-def list_reports(reports_path=None):
+def list_reports(reports_path=None, site_slug=None):
     """Return metadata for regular PDF files in the reports folder. Never raises."""
-    root = reports_path if reports_path is not None else reports_dir()
+    if reports_path is not None:
+        root = reports_path
+    elif site_slug is not None:
+        try:
+            root = reports_dir_for_site(site_slug)
+        except SiteError:
+            return []
+    else:
+        root = reports_dir()
     if not root:
         return []
     try:
@@ -194,14 +554,19 @@ def list_reports(reports_path=None):
     return _report_sort(found)
 
 
-def resolve_report_file(filename, reports_path=None):
+def resolve_report_file(filename, reports_path=None, site_slug=None):
     """Return the real path of a PDF inside reports_dir, or None if missing.
 
     Raises ValueError when the filename is not a safe basename.
     """
     if not valid_report_name(filename):
         raise ValueError("That report name is not valid.")
-    root = reports_path if reports_path is not None else reports_dir()
+    if reports_path is not None:
+        root = reports_path
+    elif site_slug is not None:
+        root = reports_dir_for_site(site_slug)
+    else:
+        root = reports_dir()
     if not root:
         return None
     try:
@@ -223,8 +588,8 @@ def resolve_report_file(filename, reports_path=None):
     return resolved
 
 
-def reports_payload(reports_path=None):
-    reports = list_reports(reports_path)
+def reports_payload(reports_path=None, site_slug=None):
+    reports = list_reports(reports_path, site_slug=site_slug)
     packs_map = {}
     other = []
     for item in reports:
@@ -236,7 +601,7 @@ def reports_payload(reports_path=None):
     for date in sorted(packs_map, reverse=True):
         files = sorted(packs_map[date], key=lambda row: MONTHLY_KIND_ORDER.get(row.get("kind"), 99))
         packs.append({"date": date, "reports": files})
-    configured = bool((os.environ.get("N8N_PDF_WEBHOOK_URL") or "").strip())
+    configured = bool(pdf_webhook(site_slug)[0])
     return {
         "reports": reports,
         "packs": packs,
@@ -245,12 +610,42 @@ def reports_payload(reports_path=None):
     }
 
 
-def settings_path():
-    return os.path.join(data_dir(), "settings.json")
+def pdf_webhook(site_slug=None):
+    """Return (url, secret) for PDF generation. Env fallback is default-site only."""
+    resolved = resolve_site(site_slug) if site_slug else default_site()
+    settings = load_settings(resolved)
+    url = (settings.get("n8n_pdf_webhook_url") or "").strip()
+    secret = (settings.get("n8n_pdf_webhook_secret") or "").strip()
+    if url:
+        return url, secret
+    if resolved == default_site():
+        return (
+            (os.environ.get("N8N_PDF_WEBHOOK_URL") or "").strip(),
+            (os.environ.get("N8N_PDF_WEBHOOK_SECRET") or "").strip(),
+        )
+    return "", ""
 
 
-def dashboard_path():
-    return os.path.join(data_dir(), "dashboard.json")
+def settings_path(site_slug=None):
+    return os.path.join(site_dir(site_slug), "settings.json")
+
+
+def dashboard_path(site_slug=None):
+    return os.path.join(site_dir(site_slug), "dashboard.json")
+
+
+def clarity_cache_path(site_slug=None):
+    return os.path.join(site_dir(site_slug), "clarity_cache.json")
+
+
+def clarity_quota_path(site_slug=None):
+    return os.path.join(site_dir(site_slug), "clarity_quota.json")
+
+
+def cache_dir(site_slug=None):
+    path = os.path.join(site_dir(site_slug), "cache")
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def _ensure_data():
@@ -282,16 +677,16 @@ def read_json(path, default=None):
         return {} if default is None else default
 
 
-def load_settings():
+def load_settings(site_slug=None):
     with _lock:
-        data = read_json(settings_path(), {})
+        data = read_json(settings_path(site_slug), {})
         return data if isinstance(data, dict) else {}
 
 
-def save_settings(updates):
+def save_settings(updates, site_slug=None):
     """Merge updates into settings.json. Empty secret values are ignored."""
     with _lock:
-        current = load_settings()
+        current = load_settings(site_slug)
         for key, value in updates.items():
             if key in SECRET_KEYS and (value is None or str(value).strip() == ""):
                 continue
@@ -299,16 +694,16 @@ def save_settings(updates):
                 current.pop(key, None)
             else:
                 current[key] = value
-        atomic_write(settings_path(), current, 0o600)
+        atomic_write(settings_path(site_slug), current, 0o600)
         return current
 
 
-def clear_keys(*keys):
+def clear_keys(*keys, site_slug=None):
     with _lock:
-        current = load_settings()
+        current = load_settings(site_slug)
         for key in keys:
             current.pop(key, None)
-        atomic_write(settings_path(), current, 0o600)
+        atomic_write(settings_path(site_slug), current, 0o600)
         return current
 
 
@@ -317,17 +712,30 @@ def hint(value):
     return text[-4:] if text else None
 
 
-def ahrefs_key():
-    return (load_settings().get("ahrefs_key") or os.environ.get("AHREFS_API_KEY", "")).strip()
+def ahrefs_key(site_slug=None):
+    resolved = resolve_site(site_slug) if site_slug else default_site()
+    key = (load_settings(resolved).get("ahrefs_key") or "").strip()
+    if key:
+        return key
+    if resolved == default_site():
+        return (os.environ.get("AHREFS_API_KEY", "") or "").strip()
+    return ""
 
 
-def public_settings(redirect_uri=None):
-    s = load_settings()
-    ahrefs = ahrefs_key()
+def public_settings(redirect_uri=None, site_slug=None):
+    resolved = resolve_site(site_slug) if site_slug else default_site()
+    s = load_settings(resolved)
+    ahrefs = ahrefs_key(resolved)
     secret = (s.get("google_client_secret") or "").strip()
     clarity = (s.get("clarity_token") or "").strip()
     refresh = (s.get("google_refresh_token") or "").strip()
+    webhook_secret = (s.get("n8n_pdf_webhook_secret") or "").strip()
+    webhook_url = (s.get("n8n_pdf_webhook_url") or "").strip()
+    site = get_site(resolved) or {}
     out = {
+        "site": resolved,
+        "site_name": site.get("name") or resolved,
+        "site_domain": site.get("domain") or "",
         "ahrefs_key_set": bool(ahrefs),
         "ahrefs_key_hint": hint(ahrefs),
         "google_client_id": (s.get("google_client_id") or "").strip() or None,
@@ -342,14 +750,17 @@ def public_settings(redirect_uri=None):
         "clarity_token_hint": hint(clarity),
         "clarity_project_id": (s.get("clarity_project_id") or "").strip() or None,
         "clarity_connected": bool(clarity),
+        "n8n_pdf_webhook_url": webhook_url or None,
+        "n8n_pdf_webhook_secret_set": bool(webhook_secret),
+        "n8n_pdf_webhook_secret_hint": hint(webhook_secret),
     }
     if redirect_uri:
         out["google_redirect_uri"] = redirect_uri
     return out
 
 
-def source_status():
-    s = public_settings()
+def source_status(site_slug=None):
+    s = public_settings(site_slug=site_slug)
     google_ready = s["google_connected"]
     return {
         "google": {
@@ -434,9 +845,9 @@ def validate_dashboard(payload, ignore_unknown=False):
     return {"widgets": cleaned}
 
 
-def load_dashboard():
+def load_dashboard(site_slug=None):
     with _lock:
-        raw = read_json(dashboard_path(), None)
+        raw = read_json(dashboard_path(site_slug), None)
         if raw is None:
             return default_dashboard()
         try:
@@ -448,8 +859,8 @@ def load_dashboard():
         return cleaned
 
 
-def save_dashboard(payload):
+def save_dashboard(payload, site_slug=None):
     cleaned = validate_dashboard(payload)
     with _lock:
-        atomic_write(dashboard_path(), cleaned, 0o600)
+        atomic_write(dashboard_path(site_slug), cleaned, 0o600)
         return cleaned

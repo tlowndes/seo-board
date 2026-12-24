@@ -52,8 +52,12 @@ def states_path():
     return os.path.join(store.data_dir(), "oauth_states.json")
 
 
-def cache_dir():
-    return os.path.join(store.data_dir(), "cache")
+def _slug(site_slug=None):
+    return store.resolve_site(site_slug) if site_slug else store.default_site()
+
+
+def cache_dir(site_slug=None):
+    return store.cache_dir(_slug(site_slug))
 
 
 def normalise_ga4_property(value):
@@ -143,12 +147,44 @@ def _form(url, fields):
     )
 
 
-def new_oauth_state():
+def _state_expiry(value):
+    if isinstance(value, dict):
+        try:
+            return float(value.get("exp") or 0)
+        except (TypeError, ValueError):
+            return 0
+    if isinstance(value, (int, float)):
+        return float(value)
+    return 0
+
+
+def _state_site(value):
+    if isinstance(value, dict):
+        slug = str(value.get("site") or "").strip()
+        if store.valid_slug(slug) and store.get_site(slug):
+            return slug
+        return None
+    if isinstance(value, (int, float)):
+        return store.default_site()
+    return None
+
+
+def _clean_states(states, now):
+    cleaned = {}
+    if not isinstance(states, dict):
+        return cleaned
+    for key, value in states.items():
+        if _state_expiry(value) > now:
+            cleaned[key] = value
+    return cleaned
+
+
+def new_oauth_state(site_slug=None):
+    slug = _slug(site_slug)
     state = secrets.token_urlsafe(24)
     now = time.time()
-    states = store.read_json(states_path(), {})
-    states = {k: v for k, v in states.items() if isinstance(v, (int, float)) and v > now}
-    states[state] = now + STATE_TTL
+    states = _clean_states(store.read_json(states_path(), {}), now)
+    states[state] = {"site": slug, "exp": now + STATE_TTL}
     store.atomic_write(states_path(), states, 0o600)
     return state
 
@@ -158,23 +194,25 @@ def consume_oauth_state(state):
         return False
     now = time.time()
     states = store.read_json(states_path(), {})
-    expiry = states.pop(state, None)
-    cleaned = {k: v for k, v in states.items() if isinstance(v, (int, float)) and v > now}
+    entry = states.pop(state, None) if isinstance(states, dict) else None
+    cleaned = _clean_states(states, now)
     store.atomic_write(states_path(), cleaned, 0o600)
-    return isinstance(expiry, (int, float)) and expiry > now
+    if _state_expiry(entry) <= now:
+        return False
+    return _state_site(entry) or False
 
 
-def google_configured():
-    s = store.load_settings()
+def google_configured(site_slug=None):
+    s = store.load_settings(_slug(site_slug))
     return bool((s.get("google_client_id") or "").strip() and (s.get("google_client_secret") or "").strip())
 
 
-def google_connected():
-    return bool((store.load_settings().get("google_refresh_token") or "").strip())
+def google_connected(site_slug=None):
+    return bool((store.load_settings(_slug(site_slug)).get("google_refresh_token") or "").strip())
 
 
-def auth_url(redirect_uri, state):
-    s = store.load_settings()
+def auth_url(redirect_uri, state, site_slug=None):
+    s = store.load_settings(_slug(site_slug))
     client_id = (s.get("google_client_id") or "").strip()
     if not client_id or not (s.get("google_client_secret") or "").strip():
         raise ApiError(503, "Save a Google OAuth client ID and secret in Settings first.", connected=False)
@@ -191,7 +229,7 @@ def auth_url(redirect_uri, state):
     return AUTH_URL + "?" + urllib.parse.urlencode(q)
 
 
-def _save_tokens(payload, keep_refresh=True):
+def _save_tokens(payload, keep_refresh=True, site_slug=None):
     updates = {}
     access = payload.get("access_token")
     if access:
@@ -204,11 +242,12 @@ def _save_tokens(payload, keep_refresh=True):
     elif not keep_refresh:
         pass
     if updates:
-        store.save_settings(updates)
+        store.save_settings(updates, _slug(site_slug))
 
 
-def exchange_code(code, redirect_uri):
-    s = store.load_settings()
+def exchange_code(code, redirect_uri, site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
     status, payload = _form(
         TOKEN_URL,
         {
@@ -223,10 +262,10 @@ def exchange_code(code, redirect_uri):
         raise ApiError(502, "Google did not return an access token. Check the client ID, secret and redirect URI.")
     if not payload.get("refresh_token") and not (s.get("google_refresh_token") or "").strip():
         raise ApiError(502, "Google did not return a refresh token. Disconnect, then connect again and allow access.")
-    _save_tokens(payload)
+    _save_tokens(payload, site_slug=slug)
     email = fetch_email(payload["access_token"])
     if email:
-        store.save_settings({"google_email": email})
+        store.save_settings({"google_email": email}, slug)
     return True
 
 
@@ -241,8 +280,9 @@ def fetch_email(access_token):
     return None
 
 
-def refresh_access_token():
-    s = store.load_settings()
+def refresh_access_token(site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
     refresh = (s.get("google_refresh_token") or "").strip()
     if not refresh:
         raise ApiError(503, "Google is not connected. Open Settings to connect.", connected=False)
@@ -260,36 +300,44 @@ def refresh_access_token():
         if isinstance(payload.get("error"), str):
             err = payload.get("error")
         if err in ("invalid_grant", "unauthorized_client"):
-            store.clear_keys("google_refresh_token", "google_access_token", "google_token_expiry", "google_email")
+            store.clear_keys(
+                "google_refresh_token", "google_access_token", "google_token_expiry", "google_email",
+                site_slug=slug,
+            )
             raise ApiError(503, "Google access was revoked or expired. Connect again in Settings.", connected=False)
         raise ApiError(502, "Could not refresh the Google access token. Try connecting again in Settings.")
-    _save_tokens(payload)
+    _save_tokens(payload, site_slug=slug)
     return payload["access_token"]
 
 
-def access_token():
-    s = store.load_settings()
+def access_token(site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
     token = (s.get("google_access_token") or "").strip()
     expiry = int(s.get("google_token_expiry") or 0)
     if token and expiry > time.time() + 60:
         return token
-    return refresh_access_token()
+    return refresh_access_token(slug)
 
 
-def disconnect():
-    s = store.load_settings()
+def disconnect(site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
     token = (s.get("google_refresh_token") or s.get("google_access_token") or "").strip()
     if token:
         try:
             _form(REVOKE_URL, {"token": token})
         except ApiError:
             pass
-    store.clear_keys("google_refresh_token", "google_access_token", "google_token_expiry", "google_email")
-    _wipe_google_cache()
+    store.clear_keys(
+        "google_refresh_token", "google_access_token", "google_token_expiry", "google_email",
+        site_slug=slug,
+    )
+    _wipe_google_cache(slug)
 
 
-def _wipe_google_cache():
-    folder = cache_dir()
+def _wipe_google_cache(site_slug=None):
+    folder = cache_dir(site_slug)
     if not os.path.isdir(folder):
         return
     for name in os.listdir(folder):
@@ -300,21 +348,23 @@ def _wipe_google_cache():
                 pass
 
 
-def google_get(url):
-    token = access_token()
+def google_get(url, site_slug=None):
+    slug = _slug(site_slug)
+    token = access_token(slug)
     status, payload = _http("GET", url, headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
     if status == 401:
-        token = refresh_access_token()
+        token = refresh_access_token(slug)
         status, payload = _http("GET", url, headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
     return status, payload
 
 
-def google_post(url, body):
-    token = access_token()
+def google_post(url, body, site_slug=None):
+    slug = _slug(site_slug)
+    token = access_token(slug)
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
     status, payload = _http("POST", url, headers=headers, body=body)
     if status == 401:
-        token = refresh_access_token()
+        token = refresh_access_token(slug)
         headers["Authorization"] = "Bearer " + token
         status, payload = _http("POST", url, headers=headers, body=body)
     return status, payload
@@ -334,8 +384,9 @@ def _google_error(status, payload, fallback):
     raise ApiError(502, msg)
 
 
-def list_ga4_properties():
-    if not google_connected():
+def list_ga4_properties(site_slug=None):
+    slug = _slug(site_slug)
+    if not google_connected(slug):
         raise ApiError(503, "Google is not connected.", connected=False)
     props = []
     page = None
@@ -343,7 +394,7 @@ def list_ga4_properties():
         url = GA4_ACCOUNTS + "?pageSize=200"
         if page:
             url += "&pageToken=" + urllib.parse.quote(page)
-        status, payload = google_get(url)
+        status, payload = google_get(url, slug)
         if status != 200:
             _google_error(status, payload, "Could not list GA4 properties.")
         for account in payload.get("accountSummaries") or []:
@@ -365,10 +416,11 @@ def list_ga4_properties():
     return props
 
 
-def list_gsc_sites():
-    if not google_connected():
+def list_gsc_sites(site_slug=None):
+    slug = _slug(site_slug)
+    if not google_connected(slug):
         raise ApiError(503, "Google is not connected.", connected=False)
-    status, payload = google_get(GSC_SITES)
+    status, payload = google_get(GSC_SITES, slug)
     if status != 200:
         _google_error(status, payload, "Could not list Search Console sites.")
     sites = []
@@ -517,11 +569,11 @@ def kpi_deltas(current, previous, keys):
     return {key: pct_change(current.get(key), previous.get(key)) for key in keys}
 
 
-def _cache_key(prefix, *parts):
+def _cache_key(prefix, *parts, site_slug=None):
     raw = "|".join(str(p) for p in parts)
     digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
     safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(parts[0]))[:40]
-    return os.path.join(cache_dir(), f"{prefix}_{safe}_{digest}.json")
+    return os.path.join(cache_dir(site_slug), f"{prefix}_{safe}_{digest}.json")
 
 
 def _cache_get(path):
@@ -537,24 +589,25 @@ def _cache_put(path, payload):
     store.atomic_write(path, {"saved_at": time.time(), "payload": payload}, 0o600)
 
 
-def _ga4_report(pid, body):
-    status, payload = google_post(GA4_REPORT.format(pid=pid), body)
+def _ga4_report(pid, body, site_slug=None):
+    status, payload = google_post(GA4_REPORT.format(pid=pid), body, site_slug)
     if status != 200:
         _google_error(status, payload, "GA4 could not run that report. Check the property ID.")
     return payload
 
 
-def _gsc_query(site, body):
+def _gsc_query(site, body, site_slug=None):
     url = GSC_QUERY.format(site=urllib.parse.quote(site, safe=""))
-    status, payload = google_post(url, body)
+    status, payload = google_post(url, body, site_slug)
     if status != 200:
         _google_error(status, payload, "Search Console could not run that query. Check the site URL.")
     return payload
 
 
-def ga4_dashboard(range_key):
-    s = store.load_settings()
-    if not google_connected():
+def ga4_dashboard(range_key, site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
+    if not google_connected(slug):
         raise ApiError(200, "Google Analytics is not connected.", connected=False)
     try:
         pid = normalise_ga4_property(s.get("ga4_property_id"))
@@ -562,7 +615,7 @@ def ga4_dashboard(range_key):
         raise ApiError(400, str(e))
     if not pid:
         raise ApiError(200, "Choose a GA4 property in Settings.", connected=False)
-    cache_path = _cache_key("ga4v2", pid, range_key)
+    cache_path = _cache_key("ga4v2", pid, range_key, site_slug=slug)
     cached = _cache_get(cache_path)
     if cached:
         cached = dict(cached)
@@ -581,40 +634,40 @@ def ga4_dashboard(range_key):
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "metrics": metrics,
         "metricAggregations": ["TOTAL"],
-    })
+    }, slug)
     previous = _ga4_report(pid, {
         "dateRanges": [{"startDate": prev_start.isoformat(), "endDate": prev_end.isoformat()}],
         "metrics": metrics,
         "metricAggregations": ["TOTAL"],
-    })
+    }, slug)
     daily = _ga4_report(pid, {
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "dimensions": [{"name": "date"}],
         "metrics": [{"name": "sessions"}, {"name": "activeUsers"}, {"name": "screenPageViews"}],
         "orderBys": [{"dimension": {"dimensionName": "date"}}],
         "limit": 100,
-    })
+    }, slug)
     pages = _ga4_report(pid, {
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "dimensions": [{"name": "pagePath"}, {"name": "pageTitle"}],
         "metrics": [{"name": "screenPageViews"}, {"name": "activeUsers"}, {"name": "sessions"}],
         "orderBys": [{"metric": {"metricName": "screenPageViews"}, "desc": True}],
         "limit": 15,
-    })
+    }, slug)
     channels = _ga4_report(pid, {
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "dimensions": [{"name": "sessionDefaultChannelGroup"}],
         "metrics": [{"name": "sessions"}, {"name": "engagementRate"}, {"name": "activeUsers"}],
         "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
         "limit": 12,
-    })
+    }, slug)
     sources = _ga4_report(pid, {
         "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
         "dimensions": [{"name": "sessionSourceMedium"}],
         "metrics": [{"name": "sessions"}, {"name": "activeUsers"}],
         "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
         "limit": 12,
-    })
+    }, slug)
     previous_daily = None
     previous_pages = None
     devices = None
@@ -625,7 +678,7 @@ def ga4_dashboard(range_key):
             "metrics": [{"name": "sessions"}, {"name": "activeUsers"}, {"name": "screenPageViews"}],
             "orderBys": [{"dimension": {"dimensionName": "date"}}],
             "limit": 100,
-        })
+        }, slug)
     except ApiError:
         previous_daily = None
     try:
@@ -635,7 +688,7 @@ def ga4_dashboard(range_key):
             "metrics": [{"name": "screenPageViews"}, {"name": "activeUsers"}, {"name": "sessions"}],
             "orderBys": [{"metric": {"metricName": "screenPageViews"}, "desc": True}],
             "limit": 15,
-        })
+        }, slug)
     except ApiError:
         previous_pages = None
     try:
@@ -645,7 +698,7 @@ def ga4_dashboard(range_key):
             "metrics": [{"name": "sessions"}, {"name": "activeUsers"}],
             "orderBys": [{"metric": {"metricName": "sessions"}, "desc": True}],
             "limit": 8,
-        })
+        }, slug)
     except ApiError:
         devices = None
 
@@ -759,14 +812,15 @@ def _ga4_date(value):
     return text
 
 
-def gsc_dashboard(range_key):
-    s = store.load_settings()
-    if not google_connected():
+def gsc_dashboard(range_key, site_slug=None):
+    slug = _slug(site_slug)
+    s = store.load_settings(slug)
+    if not google_connected(slug):
         raise ApiError(200, "Search Console is not connected.", connected=False)
     site = (s.get("gsc_site_url") or "").strip()
     if not site:
         raise ApiError(200, "Choose a Search Console site in Settings.", connected=False)
-    cache_path = _cache_key("gscv2", site, range_key)
+    cache_path = _cache_key("gscv2", site, range_key, site_slug=slug)
     cached = _cache_get(cache_path)
     if cached:
         cached = dict(cached)
@@ -774,17 +828,17 @@ def gsc_dashboard(range_key):
         return cached
 
     start, end, prev_start, prev_end = date_window(range_key, lag_days=2)
-    current = parse_gsc_rows(_gsc_query(site, {"startDate": start.isoformat(), "endDate": end.isoformat()}))
-    previous = parse_gsc_rows(_gsc_query(site, {"startDate": prev_start.isoformat(), "endDate": prev_end.isoformat()}))
+    current = parse_gsc_rows(_gsc_query(site, {"startDate": start.isoformat(), "endDate": end.isoformat()}, slug))
+    previous = parse_gsc_rows(_gsc_query(site, {"startDate": prev_start.isoformat(), "endDate": prev_end.isoformat()}, slug))
     daily = parse_gsc_rows(_gsc_query(site, {
         "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["date"], "rowLimit": 100,
-    }))
+    }, slug))
     queries = parse_gsc_rows(_gsc_query(site, {
         "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["query"], "rowLimit": 15,
-    }))
+    }, slug))
     pages = parse_gsc_rows(_gsc_query(site, {
         "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["page"], "rowLimit": 15,
-    }))
+    }, slug))
     previous_daily = []
     previous_queries = []
     previous_pages = []
@@ -793,31 +847,31 @@ def gsc_dashboard(range_key):
     try:
         previous_daily = parse_gsc_rows(_gsc_query(site, {
             "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["date"], "rowLimit": 100,
-        }))
+        }, slug))
     except ApiError:
         previous_daily = []
     try:
         previous_queries = parse_gsc_rows(_gsc_query(site, {
             "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["query"], "rowLimit": 15,
-        }))
+        }, slug))
     except ApiError:
         previous_queries = []
     try:
         previous_pages = parse_gsc_rows(_gsc_query(site, {
             "startDate": prev_start.isoformat(), "endDate": prev_end.isoformat(), "dimensions": ["page"], "rowLimit": 15,
-        }))
+        }, slug))
     except ApiError:
         previous_pages = []
     try:
         band_queries = parse_gsc_rows(_gsc_query(site, {
             "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["query"], "rowLimit": 250,
-        }))
+        }, slug))
     except ApiError:
         band_queries = queries
     try:
         devices = parse_gsc_rows(_gsc_query(site, {
             "startDate": start.isoformat(), "endDate": end.isoformat(), "dimensions": ["device"], "rowLimit": 8,
-        }))
+        }, slug))
     except ApiError:
         devices = []
 
