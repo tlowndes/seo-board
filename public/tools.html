@@ -12,7 +12,7 @@
 <main>
   <header>
     <h1>Tools</h1>
-    <p class="take">Upload Search Console, GA4, Semrush and Screaming Frog exports. Files stay in this browser tab. Live figures are on Overview, Traffic and Search.</p>
+    <p class="take">Upload Search Console, GA4, Semrush and Screaming Frog exports for <span data-site-label>this website</span>. Files stay in this browser tab. Live figures are on Overview, Traffic and Search.</p>
     <p class="take" id="take"></p>
   </header>
 
@@ -412,6 +412,7 @@ const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61
 const clean = (s) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[\/?#].*$/, '');
 $('siteForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  await window.Board.ready;
   const err = $('siteErr');
   const site = clean($('site').value);
   const comps = $('comp').value.split(/[,\s]+/).map(clean).filter(Boolean).slice(0, 4);
@@ -420,7 +421,7 @@ $('siteForm').addEventListener('submit', async (e) => {
   err.hidden = true;
   const btn = e.submitter; if (btn) btn.disabled = true;
   try {
-    const r = await fetch('api/dr?domains=' + encodeURIComponent(list.join(',')), {cache: 'no-store'});
+    const r = await fetch(window.Board.api('/dr?domains=' + encodeURIComponent(list.join(','))), {cache: 'no-store'});
     const body = await r.json();
     if (!r.ok) throw new Error(body.error?.message || 'Lookup failed.');
     DR = body.domain_rating.targets.map((t) => ({domain: t.target, dr: t.domain_rating}));
@@ -435,7 +436,7 @@ $('comp').value = 'rival-bakes.co.uk, crumbtrail.com, flourpower.net';
 $('btnPrint').addEventListener('click', () => window.print());
 $('btnSnap').addEventListener('click', () => {
   const doc = document.documentElement.cloneNode(true);
-  doc.querySelectorAll('script, .export, form.site, details, .top, .drawer, .scrim').forEach((n) => n.remove());
+  doc.querySelectorAll('script, .export, form.site, details, .top, .side, .drawer, .scrim, .site-modal').forEach((n) => n.remove());
   const stamp = new Date().toISOString().slice(0, 10);
   const blob = new Blob(['<!doctype html>\n' + doc.outerHTML], {type: 'text/html'});
   const a = Object.assign(document.createElement('a'), {href: URL.createObjectURL(blob), download: 'seo-board-' + stamp + '.html'});

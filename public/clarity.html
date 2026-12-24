@@ -12,7 +12,7 @@
 <main>
   <header>
     <h1>Heatmaps & UX</h1>
-    <p class="take">Microsoft Clarity summary metrics. Heatmap images stay in Clarity; this page links straight there.</p>
+    <p class="take">Microsoft Clarity summary metrics for <span data-site-label>this website</span>. Heatmap images stay in Clarity; this page links straight there.</p>
   </header>
   <div id="gate"></div>
   <div class="card" id="meta" hidden>
@@ -47,7 +47,7 @@ function show(on) { $("meta").hidden = !on; $("kpis").hidden = !on; $("pagesCard
 function render(data) {
   if (!data.connected) {
     show(false);
-    B.empty($("gate"), "Microsoft Clarity is not connected yet.", "settings.html");
+    B.empty($("gate"), "Microsoft Clarity is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   $("gate").replaceChildren();
@@ -81,29 +81,29 @@ function render(data) {
 }
 async function load(force) {
   $("err").hidden = true;
-  const status = await fetch("api/status", {cache: "no-store"}).then((r) => r.json());
+  const status = await fetch(B.api("/status"), {cache: "no-store"}).then((r) => r.json());
   if (!status.clarity.connected) {
     show(false);
-    B.empty($("gate"), "Microsoft Clarity is not connected yet.", "settings.html");
+    B.empty($("gate"), "Microsoft Clarity is not connected yet.", B.pageUrl("settings.html"));
     return;
   }
   const r = force
-    ? await fetch("api/clarity/refresh", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({days: 3}), cache: "no-store"})
-    : await fetch("api/clarity?days=3", {cache: "no-store"});
+    ? await fetch(B.api("/clarity/refresh"), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({days: 3}), cache: "no-store"})
+    : await fetch(B.api("/clarity?days=3"), {cache: "no-store"});
   const data = await r.json();
   if (!r.ok) {
     $("err").hidden = false;
     $("err").textContent = data.error?.message || "Could not load Clarity.";
     if (data.connected === false) {
       show(false);
-      B.empty($("gate"), data.error?.message || "Microsoft Clarity is not connected yet.", "settings.html");
+      B.empty($("gate"), data.error?.message || "Microsoft Clarity is not connected yet.", B.pageUrl("settings.html"));
     }
     return;
   }
   render(data);
 }
 $("refreshBtn").addEventListener("click", () => load(true));
-load(false);
+B.ready.then(() => load(false));
 })();
 </script>
 </body>

@@ -1,6 +1,11 @@
 """SEO board server. Standard library only.
 
 Routes:
+  GET  /api/sites                    list websites
+  POST /api/sites                    add a website
+  PATCH /api/sites/<slug>            rename a website or change its domain
+  DELETE /api/sites/<slug>           remove a non-default website
+  GET  /api/sites/<slug>/...         site-scoped copies of the routes below
   GET  /api/dr?domains=a.com,b.com   Domain Rating for up to 5 domains (cached 6 hours)
   GET  /api/settings                 redacted connection status
   POST /api/settings                 save keys and property IDs (JSON)
@@ -20,7 +25,8 @@ Routes:
   POST /api/reports/generate         ask n8n to generate a fresh PDF pack
   GET  /s/<token>                    a client share link (random, expiring, no login)
 
-Secrets live in DATA/settings.json (mode 600). They are never sent back in full.
+Unscoped /api routes use ?site=<slug>, or the default website when that is absent.
+Secrets live in DATA/sites/<slug>/settings.json (mode 600). They are never sent back in full.
 Caddy and Authelia put a login in front of everything except /s/.
 """
 import json
@@ -53,14 +59,14 @@ CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{4,200}\.apps\.googleusercontent\.co
 cache = {}  # domain -> (timestamp, domain_rating or None)
 
 
-def fetch_dr(domains):
+def fetch_dr(domains, site_slug=None):
     body = json.dumps({"targets": domains}).encode()
     req = urllib.request.Request(
         AHREFS_URL,
         data=body,
         method="POST",
         headers={
-            "Authorization": "Bearer " + store.ahrefs_key(),
+            "Authorization": "Bearer " + store.ahrefs_key(site_slug),
             "Content-Type": "application/json",
             "Accept": "application/json",
         },
@@ -69,11 +75,11 @@ def fetch_dr(domains):
         return json.loads(r.read().decode())
 
 
-def domain_ratings(domains):
+def domain_ratings(domains, site_slug=None):
     now = time.time()
     todo = [d for d in domains if d not in cache or now - cache[d][0] > TTL]
     if todo:
-        data = fetch_dr(todo)
+        data = fetch_dr(todo, site_slug)
         found = {}
         for t in data.get("domain_rating", {}).get("targets", []):
             found[str(t.get("target", "")).lower()] = t.get("domain_rating")
@@ -157,6 +163,26 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, {"connected": False, "message": err.message})
         return self.send_json(err.status, payload)
 
+    def site_error(self, err):
+        return self.send_json(err.status, {"error": {"message": err.message}})
+
+    def resolve_request_site(self, qs, path_slug=None):
+        if path_slug is not None:
+            return store.resolve_site(unquote(path_slug), explicit=True)
+        raw = (qs.get("site") or [""])[0].strip()
+        if raw:
+            return store.resolve_site(raw, explicit=True)
+        return store.default_site()
+
+    def settings_redirect(self, site_slug, google=None):
+        query = []
+        if site_slug:
+            query.append("site=" + site_slug)
+        if google:
+            query.append("google=" + google)
+        suffix = ("?" + "&".join(query)) if query else ""
+        return "/settings.html" + suffix
+
     def serve_share(self, token):
         """Serve a shared report if the token exists, is not expired and is not revoked."""
         def gone():
@@ -197,31 +223,59 @@ class Handler(SimpleHTTPRequestHandler):
         qs = parse_qs(url.query)
         if path.startswith("/s/"):
             return self.serve_share(path[3:])
-        if path == "/api/settings":
-            return self.send_json(200, store.public_settings(redirect_uri(self)))
-        if path == "/api/dashboard/layout":
-            return self.send_json(200, store.load_dashboard())
-        if path == "/api/status":
-            return self.send_json(200, store.source_status())
-        if path == "/api/google/connect":
-            return self.google_connect()
         if path == "/api/google/callback":
             return self.google_callback(qs)
+        if path == "/api/sites":
+            store.ensure_sites()
+            return self.send_json(200, store.list_sites())
+        site_slug = None
+        rest = path
+        if path.startswith("/api/sites/"):
+            parts = path.split("/")
+            # /api/sites/<slug>/...
+            if len(parts) < 4 or not parts[3]:
+                return self.send_json(404, {"error": {"message": "Not found."}})
+            try:
+                site_slug = self.resolve_request_site(qs, parts[3])
+            except store.SiteError as e:
+                return self.site_error(e)
+            rest = "/" + "/".join(parts[4:]) if len(parts) > 4 else "/"
+            if rest == "/":
+                return self.send_json(200, store.get_site(site_slug))
+            path = "/api" + rest if rest.startswith("/") else "/api/" + rest
+        elif path.startswith("/api/"):
+            try:
+                site_slug = self.resolve_request_site(qs)
+            except store.SiteError as e:
+                return self.site_error(e)
+        if path == "/api/settings":
+            return self.send_json(200, store.public_settings(redirect_uri(self), site_slug))
+        if path == "/api/dashboard/layout":
+            return self.send_json(200, store.load_dashboard(site_slug))
+        if path == "/api/status":
+            return self.send_json(200, store.source_status(site_slug))
+        if path == "/api/google/connect":
+            return self.google_connect(site_slug)
         if path == "/api/google/properties":
-            return self.google_properties()
+            return self.google_properties(site_slug)
         if path == "/api/ga4":
-            return self.live_google("ga4", qs)
+            return self.live_google("ga4", qs, site_slug)
         if path == "/api/gsc":
-            return self.live_google("gsc", qs)
+            return self.live_google("gsc", qs, site_slug)
         if path == "/api/clarity":
-            return self.live_clarity(qs, force=False)
+            return self.live_clarity(qs, force=False, site_slug=site_slug)
         if path == "/api/reports":
-            return self.send_json(200, store.reports_payload())
+            return self.send_json(200, store.reports_payload(site_slug=site_slug))
         if path.startswith("/api/reports/"):
-            return self.serve_report(path[len("/api/reports/"):], qs)
+            return self.serve_report(path[len("/api/reports/"):], qs, site_slug)
         if path != "/api/dr":
+            if path.startswith("/api/"):
+                return self.send_json(404, {"error": {"message": "Not found."}})
             return super().do_GET()
-        if not store.ahrefs_key():
+        return self.live_dr(qs, site_slug)
+
+    def live_dr(self, qs, site_slug):
+        if not store.ahrefs_key(site_slug):
             return self.send_json(503, {"error": {"message": "No Ahrefs key saved yet. Ahrefs is optional; add a key in Settings if you want Domain Rating."}})
         raw = qs.get("domains", [""])[0]
         domains = []
@@ -232,44 +286,52 @@ class Handler(SimpleHTTPRequestHandler):
         if not domains or len(domains) > 5 or not all(DOMAIN_RE.match(d) for d in domains):
             return self.send_json(400, {"error": {"message": "Enter 1 to 5 plain domain names."}})
         try:
-            return self.send_json(200, domain_ratings(domains))
+            return self.send_json(200, domain_ratings(domains, site_slug))
         except urllib.error.HTTPError as e:
             msg = "Ahrefs refused the request (HTTP %d). Check the key and plan in Settings." % e.code
             return self.send_json(502, {"error": {"message": msg}})
         except Exception:
             return self.send_json(502, {"error": {"message": "Couldn't reach Ahrefs. Try again shortly."}})
 
-    def google_connect(self):
+    def google_connect(self, site_slug=None):
         try:
-            state = google_api.new_oauth_state()
-            location = google_api.auth_url(redirect_uri(self), state)
-        except google_api.ApiError as e:
-            return self.send_redirect("/settings.html?google=error")
+            slug = site_slug or store.default_site()
+            state = google_api.new_oauth_state(slug)
+            location = google_api.auth_url(redirect_uri(self), state, slug)
+        except store.SiteError as e:
+            return self.site_error(e)
+        except google_api.ApiError:
+            return self.send_redirect(self.settings_redirect(site_slug or store.default_site(), "error"))
         return self.send_redirect(location)
 
     def google_callback(self, qs):
-        if qs.get("error"):
-            return self.send_redirect("/settings.html?google=denied")
+        site_slug = None
         state = (qs.get("state") or [""])[0]
+        if qs.get("error"):
+            consumed = google_api.consume_oauth_state(state) if state else False
+            site_slug = consumed if consumed else store.default_site()
+            return self.send_redirect(self.settings_redirect(site_slug, "denied"))
         code = (qs.get("code") or [""])[0]
-        if not google_api.consume_oauth_state(state):
-            return self.send_redirect("/settings.html?google=state")
+        consumed = google_api.consume_oauth_state(state)
+        if not consumed:
+            return self.send_redirect(self.settings_redirect(store.default_site(), "state"))
+        site_slug = consumed
         if not code:
-            return self.send_redirect("/settings.html?google=error")
+            return self.send_redirect(self.settings_redirect(site_slug, "error"))
         try:
-            google_api.exchange_code(code, redirect_uri(self))
+            google_api.exchange_code(code, redirect_uri(self), site_slug)
         except google_api.ApiError:
-            return self.send_redirect("/settings.html?google=error")
-        return self.send_redirect("/settings.html?google=connected")
+            return self.send_redirect(self.settings_redirect(site_slug, "error"))
+        return self.send_redirect(self.settings_redirect(site_slug, "connected"))
 
-    def google_properties(self):
-        if not google_api.google_connected():
+    def google_properties(self, site_slug=None):
+        if not google_api.google_connected(site_slug):
             return self.send_json(200, {"connected": False, "properties": [], "sites": []})
         try:
             return self.send_json(200, {
                 "connected": True,
-                "properties": google_api.list_ga4_properties(),
-                "sites": google_api.list_gsc_sites(),
+                "properties": google_api.list_ga4_properties(site_slug),
+                "sites": google_api.list_gsc_sites(site_slug),
             })
         except google_api.ApiError as e:
             return self.send_json(200, {
@@ -279,24 +341,28 @@ class Handler(SimpleHTTPRequestHandler):
                 "message": e.message,
             })
 
-    def live_google(self, kind, qs):
+    def live_google(self, kind, qs, site_slug=None):
         try:
             range_key = google_api.parse_range((qs.get("range") or ["28d"])[0])
-            data = google_api.ga4_dashboard(range_key) if kind == "ga4" else google_api.gsc_dashboard(range_key)
+            data = (
+                google_api.ga4_dashboard(range_key, site_slug)
+                if kind == "ga4"
+                else google_api.gsc_dashboard(range_key, site_slug)
+            )
             return self.send_json(200, data)
         except google_api.ApiError as e:
             return self.api_error(e)
 
-    def live_clarity(self, qs, force):
+    def live_clarity(self, qs, force, site_slug=None):
         try:
             days = int((qs.get("days") or ["3"])[0])
         except ValueError:
             return self.send_json(400, {"error": {"message": "Clarity days must be 1, 2 or 3."}})
         try:
-            return self.send_json(200, clarity_api.dashboard(days=days, force=force))
+            return self.send_json(200, clarity_api.dashboard(days=days, force=force, site_slug=site_slug))
         except clarity_api.ClarityError as e:
             if e.status == 429:
-                cached = clarity_api._read_cache()
+                cached = clarity_api._read_cache(site_slug)
                 if cached:
                     info = {
                         "connected": True,
@@ -306,30 +372,105 @@ class Handler(SimpleHTTPRequestHandler):
                         "summary": cached.get("summary") or {},
                         "pages": cached.get("pages") or [],
                         "fetched_at": cached.get("fetched_at"),
-                        "quota_remaining": clarity_api.remaining(),
+                        "quota_remaining": clarity_api.remaining(site_slug),
                         "quota_limit": clarity_api.DAILY_LIMIT,
                     }
                     return self.send_json(200, info)
             return self.api_error(e)
 
+    def _split_site_path(self, path, qs):
+        if path == "/api/sites":
+            return None, path
+        if path.startswith("/api/sites/"):
+            parts = path.split("/")
+            if len(parts) < 4 or not parts[3]:
+                raise store.SiteError(404, "Not found.")
+            slug = self.resolve_request_site(qs, parts[3])
+            rest = "/" + "/".join(parts[4:]) if len(parts) > 4 else "/"
+            mapped = "/api" + rest if rest.startswith("/") else "/api/" + rest
+            return slug, mapped
+        if path.startswith("/api/"):
+            return self.resolve_request_site(qs), path
+        return None, path
+
     def do_POST(self):
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
+        qs = parse_qs(url.query)
+        if path == "/api/sites":
+            return self.create_site()
+        try:
+            site_slug, path = self._split_site_path(path, qs)
+        except store.SiteError as e:
+            return self.site_error(e)
         if path == "/api/settings":
-            return self.save_settings()
+            return self.save_settings(site_slug)
         if path == "/api/google/disconnect":
-            google_api.disconnect()
-            return self.send_json(200, store.public_settings(redirect_uri(self)))
+            google_api.disconnect(site_slug)
+            return self.send_json(200, store.public_settings(redirect_uri(self), site_slug))
         if path == "/api/clarity/refresh":
             body = self.read_json_body()
             if body is None:
                 return
             days = body.get("days", 3)
-            return self.live_clarity({"days": [str(days)]}, force=True)
+            return self.live_clarity({"days": [str(days)]}, force=True, site_slug=site_slug)
         if path == "/api/reports/generate":
-            return self.generate_reports()
+            return self.generate_reports(site_slug)
         return self.send_json(404, {"error": {"message": "Not found."}})
 
-    def save_settings(self):
+    def do_PATCH(self):
+        url = urlparse(self.path)
+        path = url.path
+        qs = parse_qs(url.query)
+        if not path.startswith("/api/sites/"):
+            return self.send_json(404, {"error": {"message": "Not found."}})
+        parts = path.split("/")
+        if len(parts) != 4 or not parts[3]:
+            return self.send_json(404, {"error": {"message": "Not found."}})
+        try:
+            slug = self.resolve_request_site(qs, parts[3])
+        except store.SiteError as e:
+            return self.site_error(e)
+        body = self.read_json_body()
+        if body is None:
+            return
+        try:
+            site = store.update_site(
+                slug,
+                name=body.get("name") if "name" in body else None,
+                domain=body.get("domain") if "domain" in body else None,
+            )
+        except store.SiteError as e:
+            return self.site_error(e)
+        return self.send_json(200, {"site": site, "sites": store.list_sites()["sites"]})
+
+    def do_DELETE(self):
+        url = urlparse(self.path)
+        path = url.path
+        qs = parse_qs(url.query)
+        if not path.startswith("/api/sites/"):
+            return self.send_json(404, {"error": {"message": "Not found."}})
+        parts = path.split("/")
+        if len(parts) != 4 or not parts[3]:
+            return self.send_json(404, {"error": {"message": "Not found."}})
+        try:
+            slug = self.resolve_request_site(qs, parts[3])
+            payload = store.delete_site(slug)
+        except store.SiteError as e:
+            return self.site_error(e)
+        return self.send_json(200, payload)
+
+    def create_site(self):
+        body = self.read_json_body()
+        if body is None:
+            return
+        try:
+            site = store.create_site(body.get("name"), body.get("domain") or "", body.get("slug"))
+        except store.SiteError as e:
+            return self.site_error(e)
+        return self.send_json(201, {"site": site, "sites": store.list_sites()["sites"]})
+
+    def save_settings(self, site_slug=None):
         body = self.read_json_body()
         if body is None:
             return
@@ -370,16 +511,29 @@ class Handler(SimpleHTTPRequestHandler):
                 if pid and not PROJECT_RE.match(pid):
                     return self.send_json(400, {"error": {"message": "That doesn't look like a Clarity project ID."}})
                 updates["clarity_project_id"] = pid
+            if "n8n_pdf_webhook_url" in body:
+                hook = str(body.get("n8n_pdf_webhook_url") or "").strip()
+                if hook and not re.match(r"^https?://[^\s]+$", hook, re.I):
+                    return self.send_json(400, {"error": {"message": "Enter a full PDF webhook URL, starting with https://."}})
+                updates["n8n_pdf_webhook_url"] = hook
+            if "n8n_pdf_webhook_secret" in body:
+                secret = str(body.get("n8n_pdf_webhook_secret") or "").strip()
+                if secret:
+                    if len(secret) < 8 or len(secret) > 200:
+                        return self.send_json(400, {"error": {"message": "That PDF webhook secret is too short or too long."}})
+                    updates["n8n_pdf_webhook_secret"] = secret
         except ValueError as e:
             return self.send_json(400, {"error": {"message": str(e)}})
         if updates:
-            store.save_settings(updates)
-        return self.send_json(200, store.public_settings(redirect_uri(self)))
+            store.save_settings(updates, site_slug)
+        return self.send_json(200, store.public_settings(redirect_uri(self), site_slug))
 
-    def serve_report(self, raw_name, qs):
+    def serve_report(self, raw_name, qs, site_slug=None):
         name = unquote(raw_name or "")
         try:
-            path = store.resolve_report_file(name)
+            path = store.resolve_report_file(name, site_slug=site_slug)
+        except store.SiteError as e:
+            return self.site_error(e)
         except ValueError:
             return self.send_json(400, {"error": "That report name is not valid."})
         if not path:
@@ -407,17 +561,16 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             handle.close()
 
-    def generate_reports(self):
+    def generate_reports(self, site_slug=None):
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             length = 0
         if length > 0:
             self.rfile.read(min(length, 16384))
-        url = (os.environ.get("N8N_PDF_WEBHOOK_URL") or "").strip()
+        url, secret = store.pdf_webhook(site_slug)
         if not url:
             return self.send_json(503, {"error": "PDF generation is not configured yet."})
-        secret = (os.environ.get("N8N_PDF_WEBHOOK_SECRET") or "").strip()
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -437,17 +590,23 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json(202, {"ok": True, "message": "PDF run started. Checking for new reports…"})
 
     def do_PUT(self):
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
+        qs = parse_qs(url.query)
+        try:
+            site_slug, path = self._split_site_path(path, qs)
+        except store.SiteError as e:
+            return self.site_error(e)
         if path == "/api/dashboard/layout":
-            return self.save_dashboard()
+            return self.save_dashboard(site_slug)
         return self.send_json(404, {"error": {"message": "Not found."}})
 
-    def save_dashboard(self):
+    def save_dashboard(self, site_slug=None):
         body = self.read_json_body(limit=32768, reject_oversize=True)
         if body is None:
             return
         try:
-            saved = store.save_dashboard(body)
+            saved = store.save_dashboard(body, site_slug)
         except ValueError as e:
             return self.send_json(400, {"error": {"message": str(e)}})
         return self.send_json(200, saved)
@@ -455,6 +614,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.makedirs(store.data_dir(), exist_ok=True)
+    store.ensure_sites()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SEO board on http://{HOST}:{PORT}")
     srv.serve_forever()

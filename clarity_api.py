@@ -34,34 +34,38 @@ class ClarityError(Exception):
         self.connected = connected
 
 
-def cache_path():
-    return os.path.join(store.data_dir(), "clarity_cache.json")
+def _slug(site_slug=None):
+    return store.resolve_site(site_slug) if site_slug else store.default_site()
 
 
-def quota_path():
-    return os.path.join(store.data_dir(), "clarity_quota.json")
+def cache_path(site_slug=None):
+    return store.clarity_cache_path(_slug(site_slug))
+
+
+def quota_path(site_slug=None):
+    return store.clarity_quota_path(_slug(site_slug))
 
 
 def _today():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def quota_state():
-    data = store.read_json(quota_path(), {})
+def quota_state(site_slug=None):
+    data = store.read_json(quota_path(site_slug), {})
     today = _today()
     if data.get("date") != today:
         return {"date": today, "count": 0}
     return {"date": today, "count": int(data.get("count") or 0)}
 
 
-def remaining():
-    return max(0, DAILY_LIMIT - quota_state()["count"])
+def remaining(site_slug=None):
+    return max(0, DAILY_LIMIT - quota_state(site_slug)["count"])
 
 
-def _bump_quota(n=1):
-    state = quota_state()
+def _bump_quota(n=1, site_slug=None):
+    state = quota_state(site_slug)
     state["count"] = int(state["count"]) + n
-    store.atomic_write(quota_path(), state, 0o600)
+    store.atomic_write(quota_path(site_slug), state, 0o600)
     return state
 
 
@@ -185,8 +189,8 @@ def _fetch(token, days, dimension=None):
         raise ClarityError(502, "Could not reach Microsoft Clarity. Try again later.") from e
 
 
-def _read_cache():
-    data = store.read_json(cache_path(), None)
+def _read_cache(site_slug=None):
+    data = store.read_json(cache_path(site_slug), None)
     return data if isinstance(data, dict) else None
 
 
@@ -197,17 +201,18 @@ def _cache_age(cache):
         return CACHE_TTL + 1
 
 
-def dashboard(days=3, force=False):
+def dashboard(days=3, force=False, site_slug=None):
+    slug = _slug(site_slug)
     days = int(days or 3)
     if days not in (1, 2, 3):
         raise ClarityError(400, "Clarity can only export the last 1, 2 or 3 days.")
-    token = (store.load_settings().get("clarity_token") or "").strip()
-    project_id = (store.load_settings().get("clarity_project_id") or "").strip()
+    token = (store.load_settings(slug).get("clarity_token") or "").strip()
+    project_id = (store.load_settings(slug).get("clarity_project_id") or "").strip()
     heatmaps = (
         "https://clarity.microsoft.com/projects/view/%s/heatmaps" % urllib.parse.quote(project_id)
         if project_id else None
     )
-    quota = quota_state()
+    quota = quota_state(slug)
     info = {
         "connected": bool(token),
         "project_id": project_id or None,
@@ -224,26 +229,26 @@ def dashboard(days=3, force=False):
         return info
 
     with _lock:
-        cache = _read_cache()
+        cache = _read_cache(slug)
         fresh = (
             cache
             and cache.get("days") == days
             and _cache_age(cache) < CACHE_TTL
             and cache.get("summary")
         )
-        if cache and not force and (fresh or remaining() < 2):
-            return _from_cache(cache, info, stale=not fresh)
-        if remaining() < 2:
+        if cache and not force and (fresh or remaining(slug) < 2):
+            return _from_cache(cache, info, stale=not fresh, site_slug=slug)
+        if remaining(slug) < 2:
             if cache:
-                return _from_cache(cache, info, stale=True)
+                return _from_cache(cache, info, stale=True, site_slug=slug)
             raise ClarityError(429, "Clarity's daily limit of 10 requests has been reached. Try again tomorrow.")
 
         summary_raw = _fetch(token, days)
-        _bump_quota(1)
+        _bump_quota(1, slug)
         pages_raw = None
-        if remaining() >= 1:
+        if remaining(slug) >= 1:
             pages_raw = _fetch(token, days, "URL")
-            _bump_quota(1)
+            _bump_quota(1, slug)
         parsed_summary = parse_clarity(summary_raw)
         parsed_pages = parse_clarity(pages_raw) if pages_raw is not None else {"pages": []}
         saved = {
@@ -253,8 +258,8 @@ def dashboard(days=3, force=False):
             "summary": parsed_summary["metrics"],
             "pages": parsed_pages.get("pages") or [],
         }
-        store.atomic_write(cache_path(), saved, 0o600)
-        quota = quota_state()
+        store.atomic_write(cache_path(slug), saved, 0o600)
+        quota = quota_state(slug)
         info.update({
             "quota_used": quota["count"],
             "quota_remaining": max(0, DAILY_LIMIT - quota["count"]),
@@ -267,8 +272,8 @@ def dashboard(days=3, force=False):
         return info
 
 
-def _from_cache(cache, info, stale):
-    quota = quota_state()
+def _from_cache(cache, info, stale, site_slug=None):
+    quota = quota_state(site_slug)
     info.update({
         "connected": True,
         "cached": True,
