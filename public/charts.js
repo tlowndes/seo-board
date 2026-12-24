@@ -206,8 +206,8 @@
       empty(el, o.empty || "No rows for this period.");
       return;
     }
-    const w = Math.max(240, el.clientWidth || el.parentElement?.clientWidth || 480), h = 210;
-    const mb = 42, mt = 10, ml = 8, mr = 8;
+    const w = Math.max(240, el.clientWidth || el.parentElement?.clientWidth || 480), h = 228;
+    const mb = 42, mt = 26, ml = 8, mr = 8;
     const max = maxOf(rows.map((r) => o.value(r)), 1);
     const gap = 12;
     const bw = Math.max(18, (w - ml - mr - gap * (rows.length + 1)) / rows.length);
@@ -225,7 +225,7 @@
       const label = svg("text", {x: x + bw / 2, y: h - 22, "text-anchor": "middle"});
       label.textContent = o.name(row);
       root.append(label);
-      const n = svg("text", {x: x + bw / 2, y: Math.max(12, y - 4), "text-anchor": "middle"});
+      const n = svg("text", {x: x + bw / 2, y: Math.max(16, y - 8), "text-anchor": "middle"});
       n.textContent = o.fmt(val);
       root.append(n);
     });
