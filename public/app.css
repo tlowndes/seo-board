@@ -145,4 +145,26 @@ details>summary{cursor:pointer;font-weight:600}
   .dash-actions .save-state{flex:1 1 100%;min-width:0}
   .donut-wrap{align-items:flex-start}
 }
-@media print{body{background:#fff;color:#000}.top,.drawer,.scrim,.export,.dash-actions,.edit-bar,.widget-toolbar,.widget-panel,.widget-scrim,form.site,details,.foot,.range{display:none!important}main{padding:0;gap:12px;max-width:none}.card{break-inside:avoid;border-color:#ccc;background:#fff}.kv{color:#000}.grid,.kpis,.dash-grid{break-inside:avoid}h1{font-size:22px}}
+.report-toolbar{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}
+.report-toolbar .stack{flex:1 1 220px;min-width:0}
+.report-status{margin:0;font-size:13px;color:var(--muted)}
+.report-status.ok{color:var(--ok)}
+.report-status.bad{color:var(--bad)}
+.report-pack{display:flex;flex-direction:column;gap:10px}
+.report-list{display:flex;flex-direction:column;gap:10px}
+.report-item{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.report-item:first-child{border-top:0;padding-top:0}
+.report-meta{min-width:0;flex:1 1 180px}
+.report-meta h3{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.report-meta p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.report-actions{display:flex;gap:8px;flex-wrap:wrap;flex:0 0 auto}
+.report-actions .btn,.report-actions button{min-width:7.5rem}
+details.earlier>summary{min-height:44px;display:flex;align-items:center}
+@media (max-width:420px){
+  .report-toolbar{flex-direction:column;align-items:stretch}
+  .report-toolbar button{width:100%}
+  .report-item{align-items:stretch}
+  .report-actions{width:100%}
+  .report-actions .btn,.report-actions button{flex:1 1 0;min-width:0}
+}
+@media print{body{background:#fff;color:#000}.top,.drawer,.scrim,.export,.dash-actions,.edit-bar,.widget-toolbar,.widget-panel,.widget-scrim,form.site,details,.foot,.range,.report-toolbar{display:none!important}main{padding:0;gap:12px;max-width:none}.card{break-inside:avoid;border-color:#ccc;background:#fff}.kv{color:#000}.grid,.kpis,.dash-grid{break-inside:avoid}h1{font-size:22px}}

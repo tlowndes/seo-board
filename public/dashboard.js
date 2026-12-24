@@ -476,6 +476,7 @@ function renderQuickLinks(body) {
   [
     ["traffic.html", "Traffic"],
     ["search.html", "Search"],
+    ["reports.html", "Reports"],
     ["clarity.html", "Heatmaps & UX"],
     ["tools.html", "Tools"],
     ["settings.html", "Settings"],

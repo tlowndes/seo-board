@@ -2,7 +2,9 @@
 import json
 import os
 import re
+import stat
 import threading
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.RLock()
@@ -61,6 +63,186 @@ def data_dir():
 
 def shares_dir():
     return os.environ.get("SHARES_DIR", os.path.join(HERE, "shares"))
+
+
+def reports_dir():
+    return os.environ.get("REPORTS_DIR", "/reports")
+
+
+REPORT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.pdf$")
+MONTHLY_REPORT_RE = re.compile(
+    r"^monthly-report-(\d{4}-\d{2}-\d{2})-(combined|seo|social-media|google-business-profile)\.pdf$"
+)
+DATE_IN_NAME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+MONTHLY_KIND_ORDER = {
+    "combined": 0,
+    "seo": 1,
+    "social-media": 2,
+    "google-business-profile": 3,
+}
+MONTHLY_KIND_LABELS = {
+    "combined": "Combined report",
+    "seo": "SEO",
+    "social-media": "Social media",
+    "google-business-profile": "Google Business Profile",
+}
+
+
+def _inside_dir(path, root):
+    try:
+        resolved = os.path.realpath(path)
+        base = os.path.realpath(root)
+    except OSError:
+        return False
+    return resolved == base or resolved.startswith(base + os.sep)
+
+
+def valid_report_name(filename):
+    if not isinstance(filename, str) or not filename:
+        return False
+    if "\x00" in filename or "/" in filename or "\\" in filename or ".." in filename:
+        return False
+    if filename.startswith("."):
+        return False
+    return bool(REPORT_NAME_RE.fullmatch(filename))
+
+
+def _parse_iso_date(value):
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    return value
+
+
+def _report_meta(name, st):
+    monthly = MONTHLY_REPORT_RE.fullmatch(name)
+    group_date = None
+    kind = "other"
+    label = name
+    is_monthly_pack = False
+    if monthly:
+        parsed = _parse_iso_date(monthly.group(1))
+        if parsed:
+            group_date = parsed
+            kind = monthly.group(2)
+            label = MONTHLY_KIND_LABELS[kind]
+            is_monthly_pack = True
+    if not group_date:
+        found = DATE_IN_NAME_RE.search(name)
+        if found:
+            group_date = _parse_iso_date(found.group(1))
+    modified = datetime.fromtimestamp(st.st_mtime, timezone.utc).replace(microsecond=0)
+    return {
+        "name": name,
+        "label": label,
+        "group_date": group_date,
+        "kind": kind,
+        "size_bytes": int(st.st_size),
+        "modified_at": modified.isoformat().replace("+00:00", "Z"),
+        "is_monthly_pack": is_monthly_pack,
+    }
+
+
+def _report_sort(items):
+    items = sorted(items, key=lambda row: row["name"])
+    items = sorted(items, key=lambda row: row.get("modified_at") or "", reverse=True)
+    items = sorted(
+        items,
+        key=lambda row: MONTHLY_KIND_ORDER.get(row.get("kind"), 99) if row.get("is_monthly_pack") else 99,
+    )
+    items = sorted(items, key=lambda row: 0 if row.get("is_monthly_pack") else 1)
+    items = sorted(items, key=lambda row: row.get("group_date") or "", reverse=True)
+    return items
+
+
+def list_reports(reports_path=None):
+    """Return metadata for regular PDF files in the reports folder. Never raises."""
+    root = reports_path if reports_path is not None else reports_dir()
+    if not root:
+        return []
+    try:
+        real_root = os.path.realpath(root)
+        entries = list(os.scandir(root))
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        name = entry.name
+        if not valid_report_name(name):
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.is_symlink():
+                resolved = os.path.realpath(entry.path)
+                if not _inside_dir(resolved, real_root) or not os.path.isfile(resolved):
+                    continue
+                st = os.stat(resolved)
+            else:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                resolved = os.path.realpath(entry.path)
+                if not _inside_dir(resolved, real_root):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+        except OSError:
+            continue
+        found.append(_report_meta(name, st))
+    return _report_sort(found)
+
+
+def resolve_report_file(filename, reports_path=None):
+    """Return the real path of a PDF inside reports_dir, or None if missing.
+
+    Raises ValueError when the filename is not a safe basename.
+    """
+    if not valid_report_name(filename):
+        raise ValueError("That report name is not valid.")
+    root = reports_path if reports_path is not None else reports_dir()
+    if not root:
+        return None
+    try:
+        real_root = os.path.realpath(root)
+        candidate = os.path.join(root, filename)
+        resolved = os.path.realpath(candidate)
+    except OSError:
+        return None
+    if not _inside_dir(resolved, real_root) or resolved == real_root:
+        return None
+    try:
+        if not os.path.isfile(resolved):
+            return None
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return resolved
+
+
+def reports_payload(reports_path=None):
+    reports = list_reports(reports_path)
+    packs_map = {}
+    other = []
+    for item in reports:
+        if item.get("is_monthly_pack") and item.get("group_date"):
+            packs_map.setdefault(item["group_date"], []).append(item)
+        else:
+            other.append(item)
+    packs = []
+    for date in sorted(packs_map, reverse=True):
+        files = sorted(packs_map[date], key=lambda row: MONTHLY_KIND_ORDER.get(row.get("kind"), 99))
+        packs.append({"date": date, "reports": files})
+    configured = bool((os.environ.get("N8N_PDF_WEBHOOK_URL") or "").strip())
+    return {
+        "reports": reports,
+        "packs": packs,
+        "other_reports": other,
+        "generate_configured": configured,
+    }
 
 
 def settings_path():
