@@ -103,7 +103,7 @@
     const max = maxOf(data, 1);
     const step = data.length === 1 ? 0 : (w - pad * 2) / (data.length - 1);
     const pts = data.map((v, i) => [pad + i * step, h - pad - (v / max) * (h - pad * 2)]);
-    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": label || "Trend"});
+    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": label || "Trend"});
     const d = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
     root.append(svg("path", {d, fill: "none", stroke: css("--accent") || "#c96442", "stroke-width": 1.6}));
     el.append(root);
@@ -132,7 +132,7 @@
     if (o.rightKey) legendItems.push({ kind: "secondary", label: o.rightLabel || "Series" });
     if (prev.length) legendItems.push({ kind: "previous", label: "Previous period" });
     el.append(legendRow(legendItems));
-    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": o.label});
+    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": o.label});
     [0, 0.5, 1].forEach((frac) => {
       const y = mt + (1 - frac) * (h - mt - mb);
       root.append(svg("line", {x1: ml, x2: w - mr, y1: y, y2: y, stroke: css("--grid") || "#ece9e1"}));
@@ -211,7 +211,7 @@
     const max = maxOf(rows.map((r) => o.value(r)), 1);
     const gap = 12;
     const bw = Math.max(18, (w - ml - mr - gap * (rows.length + 1)) / rows.length);
-    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": o.label});
+    const root = svg("svg", {width: w, height: h, viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": o.label});
     const tip = tipHost(el);
     rows.forEach((row, i) => {
       const val = Number(o.value(row) || 0);
@@ -284,7 +284,7 @@
       return;
     }
     const size = 180, cx = 90, cy = 90, r = 62, ir = 40;
-    const root = svg("svg", {width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": o.label});
+    const root = svg("svg", {width: size, height: size, viewBox: `0 0 ${size} ${size}`, preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": o.label});
     const colours = [css("--accent") || "#c96442", css("--fg") || "#1d1d1b", css("--ok") || "#2f7d4f", css("--warn") || "#9a6b00", css("--muted") || "#6b6a64", "#7a8aa0"];
     let angle = -Math.PI / 2;
     const tip = tipHost(el);

@@ -49,9 +49,66 @@ let TREND_MODE = "clicks_impressions";
 let QUERY_MODE = "top";
 let PAGE_MODE = "top";
 let TRAFFIC_PAGE_MODE = "top";
+const WIDE_KEY = "seo-dash-wide";
+let wideView = false;
+let enteredBrowserFullscreen = false;
 
 function catalogueItem(type) {
   return CATALOGUE.find((row) => row[0] === type);
+}
+function readWidePref() {
+  try {
+    return localStorage.getItem(WIDE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function writeWidePref(on) {
+  try {
+    localStorage.setItem(WIDE_KEY, on ? "1" : "0");
+  } catch {
+    /* Ignore private-mode storage failures. */
+  }
+}
+function syncWideButton() {
+  const btn = $("btnWide");
+  if (!btn) return;
+  btn.textContent = wideView ? "Exit full screen" : "Full screen";
+  btn.setAttribute("aria-pressed", wideView ? "true" : "false");
+}
+function applyWideView(on, redraw) {
+  wideView = !!on;
+  document.documentElement.classList.toggle("dash-wide", wideView);
+  syncWideButton();
+  if (redraw !== false) render();
+}
+async function enterWideView() {
+  applyWideView(true);
+  writeWidePref(true);
+  const root = document.documentElement;
+  if (typeof root.requestFullscreen !== "function") return;
+  try {
+    await root.requestFullscreen();
+    enteredBrowserFullscreen = !!document.fullscreenElement;
+  } catch {
+    enteredBrowserFullscreen = false;
+  }
+}
+async function exitWideView() {
+  enteredBrowserFullscreen = false;
+  applyWideView(false);
+  writeWidePref(false);
+  if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+    try {
+      await document.exitFullscreen();
+    } catch {
+      /* Wide view still exits if the browser blocks leaving fullscreen. */
+    }
+  }
+}
+function toggleWideView() {
+  if (wideView) exitWideView();
+  else enterWideView();
 }
 function usedTypes() {
   return new Set(LAYOUT.widgets.map((w) => w.type));
@@ -860,12 +917,33 @@ $("btnResetYes").addEventListener("click", () => {
   scheduleSave();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("addPanel").hidden) closeAdd();
+  if (e.key !== "Escape") return;
+  if (!$("addPanel").hidden) {
+    closeAdd();
+    return;
+  }
+  if (wideView && !document.fullscreenElement) exitWideView();
+});
+$("btnWide").addEventListener("click", () => toggleWideView());
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement) {
+    enteredBrowserFullscreen = true;
+    if (!wideView) applyWideView(true);
+    return;
+  }
+  if (enteredBrowserFullscreen) {
+    enteredBrowserFullscreen = false;
+    if (wideView) {
+      applyWideView(false);
+      writeWidePref(false);
+    }
+  }
 });
 
 $("btnPrint").addEventListener("click", () => window.print());
 $("btnSnap").addEventListener("click", () => {
   const doc = document.documentElement.cloneNode(true);
+  doc.classList.remove("dash-wide");
   doc.querySelectorAll("script, .export, .dash-actions, .edit-bar, form.site, .top, .drawer, .scrim, .foot, .widget-toolbar, .widget-panel").forEach((n) => n.remove());
   const stamp = new Date().toISOString().slice(0, 10);
   const blob = new Blob(["<!doctype html>\n" + doc.outerHTML], {type: "text/html"});
@@ -878,6 +956,8 @@ B.bindRange($("range"), () => loadData());
 window.addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(render, 150); });
 
 (async () => {
+  if (readWidePref()) applyWideView(true, false);
+  else syncWideButton();
   await loadLayout();
   render();
   await loadData();
