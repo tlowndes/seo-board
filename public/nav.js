@@ -104,8 +104,7 @@ window.Board = window.Board || {};
       domain: "",
     }];
     sites.forEach((item) => {
-      const label = item.domain ? item.name + " · " + item.domain : item.name;
-      select.append(new Option(label, item.slug));
+      select.append(new Option(item.name, item.slug));
     });
     select.value = siteBySlug(state.slug) ? state.slug : (keep || state.slug);
   }
@@ -120,10 +119,12 @@ window.Board = window.Board || {};
     fillSwitcher(select);
     select.addEventListener("change", () => window.Board.setSite(select.value));
     lab.append(select);
+    const domain = el("p", "site-domain muted");
+    domain.dataset.siteDomain = "1";
     const add = el("button", "ghost add-site-btn", "+ Add website");
     add.type = "button";
     add.addEventListener("click", () => openAddSite());
-    wrap.append(lab, add);
+    wrap.append(lab, domain, add);
     return wrap;
   }
 
@@ -168,7 +169,14 @@ window.Board = window.Board || {};
   const drawer = el("nav", "drawer");
   drawer.id = "siteMenu";
   drawer.setAttribute("aria-label", "Board pages");
-  drawer.append(el("h2", "", "Website"), switcherBlock("siteSwitchDrawer"), el("h2", "", "Pages"));
+  const drawerHead = el("div", "drawer-head");
+  const drawerBrand = el("a", "drawer-brand", "SEO board");
+  drawerBrand.href = pageUrl("index.html");
+  const closeBtn = el("button", "ghost drawer-close", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Close menu");
+  drawerHead.append(drawerBrand, closeBtn);
+  drawer.append(drawerHead, switcherBlock("siteSwitchDrawer"), el("h2", "", "Pages"));
   pages.forEach(([href, label]) => {
     const a = el("a", "", label);
     a.href = pageUrl(href);
@@ -239,7 +247,7 @@ window.Board = window.Board || {};
     btn.setAttribute("aria-expanded", open ? "true" : "false");
     btn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
     document.body.style.overflow = open || !modal.hidden ? "hidden" : "";
-    if (open) drawer.querySelector("select, a")?.focus();
+    if (open) closeBtn.focus();
     else btn.focus();
   }
   function openAddSite() {
@@ -260,6 +268,7 @@ window.Board = window.Board || {};
     document.body.style.overflow = drawer.classList.contains("open") ? "hidden" : "";
   }
   btn.addEventListener("click", () => setOpen(!drawer.classList.contains("open")));
+  closeBtn.addEventListener("click", () => setOpen(false));
   scrim.addEventListener("click", () => setOpen(false));
   modalScrim.addEventListener("click", closeAddSite);
   cancelBtn.addEventListener("click", closeAddSite);
@@ -301,10 +310,15 @@ window.Board = window.Board || {};
     sub.textContent = pageLabel + (siteText ? " · " + siteText : "");
     brand.href = pageUrl("index.html");
     sideBrand.href = pageUrl("index.html");
+    drawerBrand.href = pageUrl("index.html");
     document.querySelectorAll(".side-nav a, .drawer a[data-page]").forEach((a) => {
       a.href = pageUrl(a.dataset.page);
     });
     document.querySelectorAll("#siteSwitchSide, #siteSwitchDrawer").forEach(fillSwitcher);
+    document.querySelectorAll("[data-site-domain]").forEach((node) => {
+      node.textContent = meta.domain || "";
+      node.hidden = !meta.domain;
+    });
     document.querySelectorAll("[data-site-label]").forEach((node) => {
       node.textContent = window.Board.siteLabel();
     });

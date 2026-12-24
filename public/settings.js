@@ -55,18 +55,27 @@ function renderSites() {
     row.className = "site-row";
     const main = document.createElement("div");
     main.className = "site-row-main";
+    const titleRow = document.createElement("div");
+    titleRow.className = "site-row-title";
     const title = document.createElement("strong");
     title.textContent = item.name;
-    const meta = document.createElement("p");
-    meta.className = "muted";
-    meta.textContent = (item.domain || "No domain yet") + " · " + item.slug;
-    main.append(title, meta);
+    titleRow.append(title);
     if (item.slug === active) {
       const pill = document.createElement("span");
       pill.className = "pill on";
       pill.textContent = "Active";
-      main.append(pill);
+      titleRow.append(pill);
     }
+    if (item.slug === defaultSite) {
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = "Default";
+      titleRow.append(pill);
+    }
+    const meta = document.createElement("p");
+    meta.className = "muted";
+    meta.textContent = (item.domain || "No domain yet") + " · " + item.slug;
+    main.append(titleRow, meta);
     const actions = document.createElement("div");
     actions.className = "site-row-actions";
     if (item.slug !== active) {
